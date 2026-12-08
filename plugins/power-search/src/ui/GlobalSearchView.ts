@@ -1,8 +1,14 @@
 import { ItemView, setIcon, ViewStateResult, WorkspaceLeaf } from "obsidian";
 import { parseSearchQuery } from "../engine/queryParser";
 import { UnifiedSearchIndex } from "../engine/searchIndex";
-import { SearchMatchDetail } from "../engine/types";
+import {
+  FilterLogicMode,
+  SavedQueryItem,
+  SearchGroupMode,
+  SearchMatchDetail,
+} from "../engine/types";
 import type PowerSearchPlugin from "../main";
+import { ExportBaseModal } from "./ExportBaseModal";
 import { VisualFilterBar } from "./FilterBar";
 import { renderHighlightedText } from "./highlight";
 import { openVaultFile, resolveOpenModeFromEvent } from "./openHelper";
@@ -11,9 +17,12 @@ export const GLOBAL_SEARCH_VIEW_TYPE = "power-search-view";
 
 interface GlobalSearchViewState {
   query?: string;
+  filterLogic?: FilterLogicMode;
+  groupMode?: SearchGroupMode;
 }
 
 const DEFAULT_SNIPPETS_PER_FILE = 3;
+const GROUP_COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 /**
  * 独立宽屏「全局搜索」标签页视图（ItemView）：
@@ -31,6 +40,9 @@ export class GlobalSearchView extends ItemView {
   private index: UnifiedSearchIndex;
 
   private inputEl!: HTMLInputElement;
+  private inputRowEl!: HTMLElement;
+  private saveBtnEl!: HTMLElement;
+  private savePopoverEl!: HTMLElement;
   private clearBtnEl!: HTMLElement;
   private countBadgeEl!: HTMLElement;
   private filterBar!: VisualFilterBar;
@@ -38,8 +50,16 @@ export class GlobalSearchView extends ItemView {
   private resultsWrapEl!: HTMLElement;
 
   private currentQuery = "";
+  private filterLogic: FilterLogicMode = "and";
+  private groupMode: SearchGroupMode = "none";
+  private isSavePopoverOpen = false;
+  private saveOutsideClickHandler: ((evt: MouseEvent) => void) | null = null;
   private results: SearchMatchDetail[] = [];
+  /** 按当前分组渲染顺序排好的可见结果（供键盘上下选择与回车精确对应） */
+  private displayedResults: SearchMatchDetail[] = [];
   private selectedIndex = 0;
+  /** 记录分组折叠状态（key 为分组名） */
+  private collapsedGroups = new Set<string>();
   /** 记录用户手动展开/折叠覆盖状态（每次新查询重置），key 为文件路径 */
   private manualExpandOverrides = new Map<string, boolean>();
   private expandedAllSnippets = new Set<string>();
@@ -65,11 +85,21 @@ export class GlobalSearchView extends ItemView {
   }
 
   getState(): Record<string, unknown> {
-    return { query: this.currentQuery };
+    return {
+      query: this.currentQuery,
+      filterLogic: this.filterLogic,
+      groupMode: this.groupMode,
+    };
   }
 
   async setState(state: GlobalSearchViewState, result: ViewStateResult): Promise<void> {
     await super.setState(state, result);
+    if (state?.filterLogic === "or" || state?.filterLogic === "and") {
+      this.filterLogic = state.filterLogic;
+    }
+    if (typeof state?.groupMode === "string") {
+      this.groupMode = state.groupMode as SearchGroupMode;
+    }
     if (typeof state?.query === "string") {
       this.currentQuery = state.query;
       if (this.inputEl) {
@@ -91,6 +121,7 @@ export class GlobalSearchView extends ItemView {
     const headerInner = headerOuter.createDiv({ cls: "ps-page-container" });
 
     const inputRow = headerInner.createDiv({ cls: "ps-page-input-row" });
+    this.inputRowEl = inputRow;
     const searchIcon = inputRow.createSpan({ cls: "ps-page-input-icon" });
     setIcon(searchIcon, "search");
 
@@ -106,6 +137,17 @@ export class GlobalSearchView extends ItemView {
 
     this.countBadgeEl = inputRow.createSpan({ cls: "ps-page-count" });
 
+    this.saveBtnEl = inputRow.createSpan({
+      cls: "ps-input-save-icon clickable-icon is-hidden",
+      attr: { role: "button", tabindex: "-1", "aria-label": "收藏当前查询" },
+    });
+    setIcon(this.saveBtnEl, "star");
+    this.saveBtnEl.addEventListener("mousedown", (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+      this.toggleSavePopover();
+    });
+
     this.clearBtnEl = inputRow.createSpan({
       cls: "ps-input-clear-icon clickable-icon is-hidden",
       attr: { role: "button", tabindex: "-1", "aria-label": "清空搜索" },
@@ -113,19 +155,60 @@ export class GlobalSearchView extends ItemView {
     setIcon(this.clearBtnEl, "x");
     this.clearBtnEl.addEventListener("mousedown", (evt) => {
       evt.preventDefault();
+      this.closeSavePopover();
       this.setQuery("", true);
     });
+
+    // 原位轻量收藏命名气泡（absolute 定位，绝不撑动搜索栏或页面布局）
+    this.savePopoverEl = inputRow.createDiv({ cls: "ps-save-popover is-hidden" });
+    this.saveOutsideClickHandler = (evt: MouseEvent) => {
+      if (!this.isSavePopoverOpen) return;
+      const target = evt.target as Node | null;
+      if (!target) return;
+      if (this.savePopoverEl.contains(target) || this.saveBtnEl.contains(target)) return;
+      this.closeSavePopover();
+    };
+    document.addEventListener("mousedown", this.saveOutsideClickHandler);
 
     // 极简扁平可视化筛选条（紧贴输入框下方，下拉面板浮动定位绝不抖动）
     this.filterBar = new VisualFilterBar(headerInner, {
       getQuery: () => this.inputEl.value,
       setQuery: (nextQuery, focusInput = true) => this.setQuery(nextQuery, focusInput),
-      getCatalog: () => this.index.getFacetCatalog(),
+      getCatalog: (ctx) =>
+        this.index.getDynamicFacetCatalog({
+          rawQuery: this.inputEl.value,
+          filterLogic: this.filterLogic,
+          enablePinyin: this.plugin.settings.enablePinyinFuzzy,
+          activeKind: ctx?.activeKind,
+          activePropertyKey: ctx?.activePropertyKey,
+        }),
+      getFilterLogic: () => this.filterLogic,
+      onChangeFilterLogic: (mode) => {
+        this.filterLogic = mode;
+        this.updateSaveButtonState();
+        this.executeSearch();
+      },
+      getGroupMode: () => this.groupMode,
+      onChangeGroupMode: (mode) => {
+        this.groupMode = mode;
+        this.collapsedGroups.clear();
+        this.selectedIndex = 0;
+        this.renderResults();
+      },
+      onExportBase: () => this.openExportBaseModal(),
       getSortMode: () => this.plugin.settings.globalSearchSortMode,
       onChangeSortMode: (mode) => {
         this.plugin.settings.globalSearchSortMode = mode;
         void this.plugin.saveSettingsQuiet();
         this.executeSearch();
+      },
+      getSavedQueries: () => this.plugin.settings.savedQueries,
+      onSelectSavedQuery: (item) => this.applySavedQuery(item),
+      onRemoveSavedQuery: (id) => {
+        void this.plugin.removeSavedQuery(id).then(() => {
+          this.updateSaveButtonState();
+          if (!this.currentQuery.trim()) this.renderEmptyWelcome();
+        });
       },
       getHistory: () => this.plugin.settings.searchHistory,
       onSelectHistory: (q) => {
@@ -173,8 +256,175 @@ export class GlobalSearchView extends ItemView {
       window.clearTimeout(this.searchTimer);
       this.searchTimer = null;
     }
+    if (this.saveOutsideClickHandler) {
+      document.removeEventListener("mousedown", this.saveOutsideClickHandler);
+      this.saveOutsideClickHandler = null;
+    }
     this.filterBar?.destroy();
     this.contentEl.empty();
+  }
+
+  /**
+   * 一键复现已收藏查询（还原查询语法、多芯片逻辑模式、排序方式与分组方式）
+   */
+  applySavedQuery(item: SavedQueryItem): void {
+    this.closeSavePopover();
+    this.filterLogic = item.filterLogic ?? "and";
+    this.groupMode = item.groupMode ?? "none";
+    this.collapsedGroups.clear();
+    this.filterBar?.refreshGroupLabel();
+    if (item.sortMode && item.sortMode !== this.plugin.settings.globalSearchSortMode) {
+      this.plugin.settings.globalSearchSortMode = item.sortMode;
+      void this.plugin.saveSettingsQuiet();
+      this.filterBar?.refreshSortLabel();
+    }
+    this.setQuery(item.query, true);
+    void this.plugin.recordSearchHistory(item.query);
+  }
+
+  private openExportBaseModal(): void {
+    const rawQuery = this.inputEl.value.trim();
+    if (!rawQuery) return;
+    const saved = this.plugin.findSavedQuery(rawQuery, this.filterLogic);
+    new ExportBaseModal(this.app, this.plugin, {
+      rawQuery,
+      filterLogic: this.filterLogic,
+      sortMode: this.plugin.settings.globalSearchSortMode,
+      groupMode: this.groupMode,
+      viewName: saved?.name || undefined,
+    }).open();
+  }
+
+  private updateClearButton(): void {
+    const isEmpty = this.inputEl.value.length === 0;
+    this.clearBtnEl.toggleClass("is-hidden", isEmpty);
+    this.updateSaveButtonState();
+  }
+
+  private updateSaveButtonState(): void {
+    if (!this.saveBtnEl) return;
+    const trimmed = this.inputEl?.value.trim() ?? "";
+    if (!trimmed) {
+      this.saveBtnEl.addClass("is-hidden");
+      this.saveBtnEl.removeClass("is-saved");
+      this.closeSavePopover();
+      return;
+    }
+    this.saveBtnEl.removeClass("is-hidden");
+    const existing = this.plugin.findSavedQuery(trimmed, this.filterLogic);
+    this.saveBtnEl.toggleClass("is-saved", Boolean(existing));
+    this.saveBtnEl.setAttribute(
+      "aria-label",
+      existing ? `已收藏（${existing.name || existing.query}），点击编辑或取消` : "收藏当前查询"
+    );
+  }
+
+  private closeSavePopover(): void {
+    this.isSavePopoverOpen = false;
+    if (this.savePopoverEl) {
+      this.savePopoverEl.empty();
+      this.savePopoverEl.addClass("is-hidden");
+    }
+  }
+
+  private toggleSavePopover(): void {
+    if (this.isSavePopoverOpen) {
+      this.closeSavePopover();
+      return;
+    }
+    const query = this.inputEl.value.trim();
+    if (!query) return;
+
+    this.filterBar?.closePopover();
+    this.isSavePopoverOpen = true;
+    this.savePopoverEl.empty();
+    this.savePopoverEl.removeClass("is-hidden");
+
+    const existing = this.plugin.findSavedQuery(query, this.filterLogic);
+
+    this.savePopoverEl.createDiv({
+      cls: "ps-save-popover-title",
+      text: existing ? "编辑收藏查询" : "收藏当前查询",
+    });
+
+    const nameInput = this.savePopoverEl.createEl("input", {
+      cls: "ps-popover-input ps-save-name-input",
+      attr: {
+        type: "text",
+        placeholder: "起个易记的名称（留空则直接展示查询语法）",
+        spellcheck: "false",
+      },
+    });
+    nameInput.value = existing?.name ?? "";
+
+    const preview = this.savePopoverEl.createDiv({ cls: "ps-save-preview" });
+    preview.createSpan({ cls: "ps-save-preview-query", text: query });
+    if (this.filterLogic === "or") {
+      preview.createSpan({ cls: "ps-saved-logic-tag", text: "或" });
+    }
+
+    const footer = this.savePopoverEl.createDiv({ cls: "ps-save-popover-footer" });
+    if (existing) {
+      const removeBtn = footer.createSpan({
+        cls: "ps-save-remove-btn",
+        text: "取消收藏",
+        attr: { role: "button", tabindex: "0" },
+      });
+      removeBtn.addEventListener("click", (evt) => {
+        evt.preventDefault();
+        void this.plugin.removeSavedQuery(existing.id).then(() => {
+          this.closeSavePopover();
+          this.updateSaveButtonState();
+          if (!this.currentQuery.trim()) this.renderEmptyWelcome();
+        });
+      });
+    } else {
+      footer.createSpan({ cls: "ps-save-hint", text: "回车立即保存" });
+    }
+
+    const submitBtn = footer.createSpan({
+      cls: "ps-popover-confirm",
+      text: existing ? "更新" : "收藏",
+      attr: { role: "button", tabindex: "0" },
+    });
+
+    const doSave = () => {
+      void this.plugin
+        .saveOrUpdateSavedQuery({
+          name: nameInput.value,
+          query,
+          filterLogic: this.filterLogic,
+          sortMode: this.plugin.settings.globalSearchSortMode,
+          groupMode: this.groupMode,
+        })
+        .then(() => {
+          this.closeSavePopover();
+          this.updateSaveButtonState();
+        });
+    };
+
+    submitBtn.addEventListener("click", (evt) => {
+      evt.preventDefault();
+      doSave();
+    });
+
+    nameInput.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        doSave();
+      } else if (evt.key === "Escape") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.closeSavePopover();
+        this.inputEl.focus();
+      }
+    });
+
+    requestAnimationFrame(() => {
+      nameInput.focus();
+      nameInput.select();
+    });
   }
 
   /**
@@ -182,6 +432,9 @@ export class GlobalSearchView extends ItemView {
    */
   setQuery(nextQuery: string, focusInput = true): void {
     this.currentQuery = nextQuery;
+    if (!nextQuery.trim()) {
+      this.filterLogic = "and";
+    }
     if (this.inputEl) {
       this.inputEl.value = nextQuery;
       this.updateClearButton();
@@ -201,10 +454,6 @@ export class GlobalSearchView extends ItemView {
     if (selectAll && this.inputEl.value) {
       this.inputEl.select();
     }
-  }
-
-  private updateClearButton(): void {
-    this.clearBtnEl.toggleClass("is-hidden", this.inputEl.value.length === 0);
   }
 
   private updateTabTitle(): void {
@@ -232,6 +481,7 @@ export class GlobalSearchView extends ItemView {
 
     if (!hasCriteria) {
       this.results = [];
+      this.displayedResults = [];
       this.selectedIndex = 0;
       this.countBadgeEl.setText("");
       this.renderEmptyWelcome();
@@ -244,6 +494,7 @@ export class GlobalSearchView extends ItemView {
       includeContent: true,
       limit: this.plugin.settings.maxResults,
       sortMode: this.plugin.settings.globalSearchSortMode,
+      filterLogic: this.filterLogic,
       frecencyMap: this.plugin.settings.recentOpens,
     });
     this.selectedIndex = 0;
@@ -265,19 +516,19 @@ export class GlobalSearchView extends ItemView {
 
   private handleInputKeydown(evt: KeyboardEvent): void {
     if (evt.key === "ArrowDown") {
-      if (this.results.length > 0) {
+      if (this.displayedResults.length > 0) {
         evt.preventDefault();
-        this.selectedIndex = (this.selectedIndex + 1) % this.results.length;
+        this.selectedIndex = (this.selectedIndex + 1) % this.displayedResults.length;
         this.syncSelectionHighlight();
       }
       return;
     }
 
     if (evt.key === "ArrowUp") {
-      if (this.results.length > 0) {
+      if (this.displayedResults.length > 0) {
         evt.preventDefault();
         this.selectedIndex =
-          (this.selectedIndex - 1 + this.results.length) % this.results.length;
+          (this.selectedIndex - 1 + this.displayedResults.length) % this.displayedResults.length;
         this.syncSelectionHighlight();
       }
       return;
@@ -287,7 +538,7 @@ export class GlobalSearchView extends ItemView {
       if (this.currentQuery.trim()) {
         void this.plugin.recordSearchHistory(this.currentQuery);
       }
-      const target = this.results[this.selectedIndex];
+      const target = this.displayedResults[this.selectedIndex];
       if (!target) return;
       evt.preventDefault();
       const openMode = resolveOpenModeFromEvent(evt, this.plugin.settings.globalSearchOpenMode);
@@ -296,7 +547,10 @@ export class GlobalSearchView extends ItemView {
     }
 
     if (evt.key === "Escape") {
-      if (this.filterBar.isPopoverOpen) {
+      if (this.isSavePopoverOpen) {
+        evt.preventDefault();
+        this.closeSavePopover();
+      } else if (this.filterBar.isPopoverOpen) {
         evt.preventDefault();
         this.filterBar.closePopover();
       } else if (this.currentQuery) {
@@ -309,6 +563,72 @@ export class GlobalSearchView extends ItemView {
   private renderEmptyWelcome(): void {
     this.resultsWrapEl.empty();
 
+    // 1. 置顶展示「已收藏查询」（轻量 Saved Views）
+    const savedQueries = this.plugin.settings.savedQueries;
+    if (savedQueries.length > 0) {
+      const savedSection = this.resultsWrapEl.createDiv({ cls: "ps-saved-section" });
+      const head = savedSection.createDiv({ cls: "ps-history-head" });
+      const titleWrap = head.createSpan({ cls: "ps-saved-head-title" });
+      const starHeadIcon = titleWrap.createSpan({ cls: "ps-saved-head-icon" });
+      setIcon(starHeadIcon, "star");
+      titleWrap.createSpan({ cls: "ps-history-title", text: `已收藏查询 (${savedQueries.length})` });
+
+      const listEl = savedSection.createDiv({ cls: "ps-history-list" });
+      for (const item of savedQueries) {
+        const row = listEl.createDiv({
+          cls: "ps-history-row ps-saved-row",
+          attr: { role: "button", tabindex: "0" },
+        });
+        const iconSpan = row.createSpan({ cls: "ps-history-row-icon is-saved" });
+        setIcon(iconSpan, "star");
+
+        const contentWrap = row.createDiv({ cls: "ps-saved-row-main" });
+        if (item.name) {
+          contentWrap.createSpan({ cls: "ps-saved-row-name", text: item.name });
+          contentWrap.createSpan({ cls: "ps-saved-row-query", text: item.query });
+        } else {
+          contentWrap.createSpan({ cls: "ps-history-row-text", text: item.query });
+        }
+        if (item.filterLogic === "or") {
+          contentWrap.createSpan({ cls: "ps-saved-logic-tag", text: "或" });
+        }
+
+        row.addEventListener("click", () => {
+          if (row.hasClass("is-renaming")) return;
+          this.applySavedQuery(item);
+        });
+
+        const actionsWrap = row.createDiv({ cls: "ps-saved-row-actions" });
+
+        // 原地行内重命名按钮
+        const renameBtn = actionsWrap.createSpan({
+          cls: "ps-history-del-icon",
+          attr: { role: "button", tabindex: "-1", "aria-label": "重命名收藏查询" },
+        });
+        setIcon(renameBtn, "pencil");
+        renameBtn.addEventListener("click", (evt) => {
+          evt.preventDefault();
+          evt.stopPropagation();
+          this.beginInlineRenameSavedQuery(row, contentWrap, item);
+        });
+
+        const delBtn = actionsWrap.createSpan({
+          cls: "ps-history-del-icon",
+          attr: { role: "button", tabindex: "-1", "aria-label": `取消收藏 ${item.name || item.query}` },
+        });
+        setIcon(delBtn, "x");
+        delBtn.addEventListener("click", (evt) => {
+          evt.preventDefault();
+          evt.stopPropagation();
+          void this.plugin.removeSavedQuery(item.id).then(() => {
+            this.updateSaveButtonState();
+            this.renderEmptyWelcome();
+          });
+        });
+      }
+    }
+
+    // 2. 「最近搜索」历史区
     const history = this.plugin.settings.searchHistory;
     if (history.length > 0) {
       const section = this.resultsWrapEl.createDiv({ cls: "ps-history-section" });
@@ -353,8 +673,9 @@ export class GlobalSearchView extends ItemView {
       }
     }
 
+    const hasListAbove = savedQueries.length > 0 || history.length > 0;
     const empty = this.resultsWrapEl.createDiv({
-      cls: `ps-page-empty${history.length > 0 ? " is-compact" : ""}`,
+      cls: `ps-page-empty${hasListAbove ? " is-compact" : ""}`,
     });
     empty.createDiv({
       cls: "ps-page-empty-title",
@@ -365,8 +686,8 @@ export class GlobalSearchView extends ItemView {
 
     const tips = empty.createDiv({ cls: "ps-page-empty-tips" });
     const examples = [
-      "支持中文拼音与首字母，空格分隔多词乱序匹配",
-      "语法：[属性:值]  tag:#标签  path:目录  ext:后缀  file:文件名  -排除词",
+      "支持中文拼音与首字母，空格分隔多词乱序匹配；点击搜索框右侧星标可收藏常用组合",
+      "语法：[属性:值1|值2]  -[空属性]  tag:#标签  ext:md,pdf  mtime:7d  link:笔记  path:目录",
       "点击 / Enter 当前页跳转  ·  Ctrl+点击 / Ctrl+Enter 新标签页  ·  Alt+点击 右侧分屏",
     ];
     for (const text of examples) {
@@ -374,8 +695,85 @@ export class GlobalSearchView extends ItemView {
     }
   }
 
+  private beginInlineRenameSavedQuery(
+    row: HTMLElement,
+    contentWrap: HTMLElement,
+    item: SavedQueryItem
+  ): void {
+    if (row.hasClass("is-renaming")) return;
+    row.addClass("is-renaming");
+    contentWrap.empty();
+
+    const input = contentWrap.createEl("input", {
+      cls: "ps-popover-input ps-saved-inline-input",
+      attr: {
+        type: "text",
+        placeholder: "输入名称（留空则显示原始查询语法）",
+        spellcheck: "false",
+      },
+    });
+    input.value = item.name;
+
+    let finished = false;
+    const commit = (save: boolean) => {
+      if (finished) return;
+      finished = true;
+      row.removeClass("is-renaming");
+      if (save) {
+        void this.plugin.renameSavedQuery(item.id, input.value).then(() => {
+          this.renderEmptyWelcome();
+        });
+      } else {
+        this.renderEmptyWelcome();
+      }
+    };
+
+    input.addEventListener("click", (evt) => evt.stopPropagation());
+    input.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        commit(true);
+      } else if (evt.key === "Escape") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        commit(false);
+      }
+    });
+    input.addEventListener("blur", () => commit(true));
+
+    requestAnimationFrame(() => {
+      input.focus();
+      input.select();
+    });
+  }
+
+  private resolveGroupKey(item: SearchMatchDetail): { key: string; isFallback: boolean } {
+    if (this.groupMode === "folder") {
+      return item.doc.folder
+        ? { key: item.doc.folder, isFallback: false }
+        : { key: "根目录", isFallback: true };
+    }
+    if (this.groupMode === "ext") {
+      return item.doc.extension
+        ? { key: `.${item.doc.extension}`, isFallback: false }
+        : { key: "无后缀", isFallback: true };
+    }
+    if (this.groupMode.startsWith("property:")) {
+      const targetKeyLower = this.groupMode.slice("property:".length).toLowerCase();
+      for (const [k, vals] of Object.entries(item.doc.properties)) {
+        if (k.toLowerCase() === targetKeyLower && vals.length > 0) {
+          return { key: vals[0], isFallback: false };
+        }
+      }
+      return { key: "（未设置）", isFallback: true };
+    }
+    return { key: "", isFallback: false };
+  }
+
   private renderResults(): void {
     this.resultsWrapEl.empty();
+    this.displayedResults = [];
 
     if (this.results.length === 0) {
       const empty = this.resultsWrapEl.createDiv({ cls: "ps-page-empty" });
@@ -390,8 +788,101 @@ export class GlobalSearchView extends ItemView {
       return;
     }
 
-    this.results.forEach((item, idx) => {
-      const groupEl = this.resultsWrapEl.createDiv({
+    if (this.groupMode === "none") {
+      this.displayedResults = [...this.results];
+      if (this.selectedIndex >= this.displayedResults.length) {
+        this.selectedIndex = 0;
+      }
+      this.displayedResults.forEach((item, idx) => {
+        this.renderFileResultCard(this.resultsWrapEl, item, idx);
+      });
+      return;
+    }
+
+    // 轻量分组渲染：按自然中文序排列分组，兜底组（根目录 / 未设置）排在末尾，组内保持原排序
+    const groupMap = new Map<
+      string,
+      { key: string; isFallback: boolean; items: SearchMatchDetail[] }
+    >();
+    for (const item of this.results) {
+      const { key, isFallback } = this.resolveGroupKey(item);
+      const bucket = groupMap.get(key) ?? { key, isFallback, items: [] };
+      bucket.items.push(item);
+      groupMap.set(key, bucket);
+    }
+
+    const sortedGroups = Array.from(groupMap.values()).sort((a, b) => {
+      if (a.isFallback !== b.isFallback) return a.isFallback ? 1 : -1;
+      return GROUP_COLLATOR.compare(a.key, b.key);
+    });
+
+    // 先算出所有展开组内的可见项顺序，保证 selectedIndex 有效
+    for (const bucket of sortedGroups) {
+      if (!this.collapsedGroups.has(bucket.key)) {
+        this.displayedResults.push(...bucket.items);
+      }
+    }
+    if (this.selectedIndex >= this.displayedResults.length) {
+      this.selectedIndex = 0;
+    }
+
+    let flatIdx = 0;
+    const groupIconName =
+      this.groupMode === "folder"
+        ? "folder"
+        : this.groupMode === "ext"
+        ? "file-type"
+        : "sliders-horizontal";
+
+    for (const bucket of sortedGroups) {
+      const isCollapsed = this.collapsedGroups.has(bucket.key);
+      const sectionEl = this.resultsWrapEl.createDiv({ cls: "ps-result-group-section" });
+      const headEl = sectionEl.createDiv({
+        cls: `ps-result-group-header${isCollapsed ? " is-collapsed" : ""}`,
+        attr: { role: "button", tabindex: "0" },
+      });
+
+      const chevSpan = headEl.createSpan({ cls: "ps-result-group-chevron" });
+      setIcon(chevSpan, isCollapsed ? "chevron-right" : "chevron-down");
+
+      const iconSpan = headEl.createSpan({ cls: "ps-result-group-icon" });
+      setIcon(iconSpan, groupIconName);
+
+      headEl.createSpan({
+        cls: `ps-result-group-title${bucket.isFallback ? " is-muted" : ""}`,
+        text: bucket.key,
+      });
+      headEl.createSpan({
+        cls: "ps-result-group-count",
+        text: String(bucket.items.length),
+      });
+
+      headEl.addEventListener("click", (evt) => {
+        evt.preventDefault();
+        if (this.collapsedGroups.has(bucket.key)) {
+          this.collapsedGroups.delete(bucket.key);
+        } else {
+          this.collapsedGroups.add(bucket.key);
+        }
+        this.renderResults();
+      });
+
+      if (!isCollapsed) {
+        const bodyEl = sectionEl.createDiv({ cls: "ps-result-group-items" });
+        for (const item of bucket.items) {
+          this.renderFileResultCard(bodyEl, item, flatIdx);
+          flatIdx++;
+        }
+      }
+    }
+  }
+
+  private renderFileResultCard(
+    parentEl: HTMLElement,
+    item: SearchMatchDetail,
+    idx: number
+  ): void {
+      const groupEl = parentEl.createDiv({
         cls: `ps-file-group${idx === this.selectedIndex ? " is-selected" : ""}`,
       });
 
@@ -559,7 +1050,6 @@ export class GlobalSearchView extends ItemView {
           });
         }
       }
-    });
   }
 
   private syncSelectionHighlight(scrollIntoView = true): void {

@@ -22,10 +22,35 @@ function quoteIfNeeded(value: string): string {
 }
 
 /**
+ * 拆分单个筛选芯片中的同类多值（OR 语义）：
+ * - ext 支持 `|` 与 `,`（如 ext:md,pdf 或 ext:md|pdf）
+ * - tag 支持 `|` 并自动去除每个子值的前导 `#`（如 tag:#底盘|#车身）
+ * - 其余字段支持 `|`（如 [type:概念|规范]、path:"00 收件箱|20 项目"、link:核心|总纲）
+ */
+export function splitFilterValues(value: string, kind: FilterKind): string[] {
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+
+  const splitter = kind === "ext" ? /[|,]/ : /\|/;
+  return trimmed
+    .split(splitter)
+    .map((part) => {
+      let item = stripWrappingQuotes(part);
+      if (kind === "tag") {
+        item = item.replace(/^#+/, "").trim();
+      } else if (kind === "ext") {
+        item = item.replace(/^\.+/, "").trim().toLowerCase();
+      }
+      return item;
+    })
+    .filter(Boolean);
+}
+
+/**
  * 解析包含原生 Obsidian 搜索语法的查询字符串：
- * - 属性语法：[key]、[key:value]、[key:"multi word"]、-[key:value]
- * - 标签语法：tag:#foo、tag:foo、-tag:#foo、#foo、-#foo
- * - 路径/文件/正文：path:xxx、file:xxx、content:xxx（均支持引号与前导 - 排除）
+ * - 属性语法：[key]、[key:value]、[key:v1|v2]、[key:"multi word"]、-[key]、-[key:value]
+ * - 标签语法：tag:#foo、tag:#foo|#bar、-tag:#foo、#foo、-#foo
+ * - 路径/文件/正文/类型/时间/引用：path: / file: / content: / ext: / mtime: / link:（均支持引号、多值 | 与前导 - 排除）
  * - 自由多词与短语：foo "bar baz" -exclude
  */
 export function parseSearchQuery(rawQuery: string): ParsedQuery {
@@ -134,15 +159,17 @@ export function parseSearchQuery(rawQuery: string): ParsedQuery {
 
     if (!body) continue;
 
-    // 3. 操作符语法：path: / file: / tag: / content: / ext:
-    const opMatch = /^(path|file|tag|content|ext):(.*)$/i.exec(body);
+    // 3. 操作符语法：path: / file: / tag: / content: / ext: / mtime: / link:
+    const opMatch = /^(path|file|tag|content|ext|mtime|link):(.*)$/i.exec(body);
     if (opMatch) {
       const kind = opMatch[1].toLowerCase() as Exclude<FilterKind, "property">;
       let value = stripWrappingQuotes(opMatch[2]);
       if (kind === "tag") {
-        value = value.replace(/^#+/, "");
+        value = splitFilterValues(value, "tag").join("|");
       } else if (kind === "ext") {
-        value = value.replace(/^\.+/, "").toLowerCase();
+        value = splitFilterValues(value, "ext").join("|");
+      } else if (kind === "mtime") {
+        value = value.trim();
       }
       if (value) {
         chips.push({
@@ -158,14 +185,14 @@ export function parseSearchQuery(rawQuery: string): ParsedQuery {
       continue;
     }
 
-    // 4. 快捷标签语法：#插件 或 -#归档
+    // 4. 快捷标签语法：#插件、#底盘|#车身 或 -#归档
     if (body.startsWith("#") && body.length > 1) {
-      const tagValue = body.replace(/^#+/, "").trim();
-      if (tagValue) {
+      const tagValues = splitFilterValues(body, "tag");
+      if (tagValues.length > 0) {
         chips.push({
           id: `chip-${chipSeq++}`,
           kind: "tag",
-          value: tagValue,
+          value: tagValues.join("|"),
           negated,
           raw,
           start: tokenStart,
@@ -209,20 +236,26 @@ export function formatFilterToken(input: {
   if (!val) return "";
 
   if (input.kind === "tag") {
-    const cleanTag = val.replace(/^#+/, "");
-    return `${prefix}tag:#${cleanTag}`;
+    const cleanTags = splitFilterValues(val, "tag");
+    if (cleanTags.length === 0) return "";
+    const joined = cleanTags.map((t) => `#${t}`).join("|");
+    return `${prefix}tag:${quoteIfNeeded(joined)}`;
   }
 
   if (input.kind === "ext") {
-    const cleanExt = val.replace(/^\.+/, "").toLowerCase();
-    return `${prefix}ext:${cleanExt}`;
+    const cleanExts = splitFilterValues(val, "ext");
+    if (cleanExts.length === 0) return "";
+    return `${prefix}ext:${cleanExts.join("|")}`;
   }
 
   return `${prefix}${input.kind}:${quoteIfNeeded(val)}`;
 }
 
 /**
- * 向查询字符串中追加一个可视化筛选条件（避免重复添加相同筛选）
+ * 向查询字符串中追加一个可视化筛选条件：
+ * - 避免重复添加完全相同的筛选
+ * - 对正向且互斥性较强的同类筛选（同 key 属性、ext、path），自动合并为 `|` 同类多值 OR（如 `[type:概念|规范]`、`ext:md|pdf`）
+ * - 对同向 mtime: 筛选自动替换旧值，避免时间范围互相冲突
  */
 export function appendFilterToQuery(
   rawQuery: string,
@@ -232,17 +265,151 @@ export function appendFilterToQuery(
   if (!token) return rawQuery;
 
   const parsed = parseSearchQuery(rawQuery);
-  const exists = parsed.chips.some(
+  const negated = Boolean(filter.negated);
+  const incomingValues = splitFilterValues(filter.value, filter.kind);
+  const incomingKeyLower = (filter.key ?? "").toLowerCase();
+
+  // 1. 若已存在完全相同的筛选芯片，直接跳过
+  const exactExists = parsed.chips.some(
     (c) =>
       c.kind === filter.kind &&
-      (c.key ?? "").toLowerCase() === (filter.key ?? "").toLowerCase() &&
-      c.value.toLowerCase() === filter.value.replace(/^#+/, "").trim().toLowerCase() &&
-      c.negated === Boolean(filter.negated)
+      (c.key ?? "").toLowerCase() === incomingKeyLower &&
+      c.value.toLowerCase() ===
+        (filter.kind === "tag" || filter.kind === "ext"
+          ? incomingValues.join("|").toLowerCase()
+          : filter.value.trim().toLowerCase()) &&
+      c.negated === negated
   );
-  if (exists) return rawQuery;
+  if (exactExists) return rawQuery;
+
+  // 2. 同向 mtime: 直接替换为最新选择的修改时间范围
+  if (filter.kind === "mtime") {
+    const existingMtime = parsed.chips.find(
+      (c) => c.kind === "mtime" && c.negated === negated
+    );
+    if (existingMtime) {
+      const next =
+        rawQuery.slice(0, existingMtime.start) + token + rawQuery.slice(existingMtime.end);
+      return next.replace(/\s{2,}/g, " ").trim() + " ";
+    }
+  }
+
+  // 3. 同向同类多值合并：ext / path / 同名非空 property（支持正向 A|B 与负向 -A|B，符合德摩根律）
+  const canMergeMulti =
+    incomingValues.length > 0 &&
+    (filter.kind === "ext" || filter.kind === "path" || filter.kind === "property");
+
+  if (canMergeMulti) {
+    const targetChip = parsed.chips.find(
+      (c) =>
+        c.negated === negated &&
+        c.kind === filter.kind &&
+        (c.key ?? "").toLowerCase() === incomingKeyLower &&
+        c.value.trim().length > 0
+    );
+    if (targetChip) {
+      const existingValues = splitFilterValues(targetChip.value, targetChip.kind);
+      const existingLowerSet = new Set(existingValues.map((v) => v.toLowerCase()));
+      const merged = [...existingValues];
+      let added = false;
+      for (const v of incomingValues) {
+        if (!existingLowerSet.has(v.toLowerCase())) {
+          merged.push(v);
+          existingLowerSet.add(v.toLowerCase());
+          added = true;
+        }
+      }
+      if (!added) return rawQuery;
+
+      const mergedToken = formatFilterToken({
+        kind: targetChip.kind,
+        key: targetChip.key,
+        value: merged.join("|"),
+        negated,
+      });
+      const next =
+        rawQuery.slice(0, targetChip.start) + mergedToken + rawQuery.slice(targetChip.end);
+      return next.replace(/\s{2,}/g, " ").trim() + " ";
+    }
+  }
 
   const trimmed = rawQuery.trim();
   return trimmed ? `${trimmed} ${token} ` : `${token} `;
+}
+
+/**
+ * 检查指定筛选子值是否已在当前查询的同向芯片中激活（兼容多值 `|` 芯片与属性空值判断）
+ */
+export function hasFilterValueInQuery(
+  rawQuery: string,
+  filter: { kind: FilterKind; key?: string; value: string; negated?: boolean }
+): boolean {
+  const parsed = parseSearchQuery(rawQuery);
+  const negated = Boolean(filter.negated);
+  const targetKeyLower = (filter.key ?? "").toLowerCase();
+  const targetVals = splitFilterValues(filter.value, filter.kind).map((v) => v.toLowerCase());
+
+  return parsed.chips.some((chip) => {
+    if (chip.kind !== filter.kind || chip.negated !== negated) return false;
+    if ((chip.key ?? "").toLowerCase() !== targetKeyLower) return false;
+
+    const chipVals = splitFilterValues(chip.value, chip.kind).map((v) => v.toLowerCase());
+    if (targetVals.length === 0) {
+      return chipVals.length === 0;
+    }
+    return targetVals.every((tv) => chipVals.includes(tv));
+  });
+}
+
+/**
+ * 在查询中切换指定筛选子值的选中状态（供下拉菜单连续多选 / 取消勾选使用）：
+ * - 若已激活：从单个芯片或多值 `|` 芯片中精准移除该子值（只剩 0 项时移除整颗芯片）
+ * - 若未激活：调用 appendFilterToQuery 追加或同向合并
+ */
+export function toggleFilterValueInQuery(
+  rawQuery: string,
+  filter: { kind: FilterKind; key?: string; value: string; negated?: boolean }
+): string {
+  const parsed = parseSearchQuery(rawQuery);
+  const negated = Boolean(filter.negated);
+  const targetKeyLower = (filter.key ?? "").toLowerCase();
+  const targetVals = splitFilterValues(filter.value, filter.kind).map((v) => v.toLowerCase());
+
+  const matchedChip = parsed.chips.find((chip) => {
+    if (chip.kind !== filter.kind || chip.negated !== negated) return false;
+    if ((chip.key ?? "").toLowerCase() !== targetKeyLower) return false;
+
+    const chipVals = splitFilterValues(chip.value, chip.kind).map((v) => v.toLowerCase());
+    if (targetVals.length === 0) {
+      return chipVals.length === 0;
+    }
+    return targetVals.every((tv) => chipVals.includes(tv));
+  });
+
+  if (!matchedChip) {
+    return appendFilterToQuery(rawQuery, filter);
+  }
+
+  // 存在性芯片（如 [type]）或仅含单个值：直接移除整颗芯片
+  const existingVals = splitFilterValues(matchedChip.value, matchedChip.kind);
+  if (targetVals.length === 0 || existingVals.length <= 1) {
+    return removeChipFromQuery(rawQuery, matchedChip);
+  }
+
+  const remaining = existingVals.filter((v) => !targetVals.includes(v.toLowerCase()));
+  if (remaining.length === 0) {
+    return removeChipFromQuery(rawQuery, matchedChip);
+  }
+
+  const nextToken = formatFilterToken({
+    kind: matchedChip.kind,
+    key: matchedChip.key,
+    value: remaining.join("|"),
+    negated: matchedChip.negated,
+  });
+  const next =
+    rawQuery.slice(0, matchedChip.start) + nextToken + rawQuery.slice(matchedChip.end);
+  return next.replace(/\s{2,}/g, " ").trim() + " ";
 }
 
 /**

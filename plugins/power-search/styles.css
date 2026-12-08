@@ -18,7 +18,8 @@
   padding: 0 1px;
 }
 
-.ps-input-clear-icon {
+.ps-input-clear-icon,
+.ps-input-save-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -28,18 +29,30 @@
   color: var(--text-faint);
   cursor: pointer;
   flex-shrink: 0;
+  transition: color 100ms ease, background-color 100ms ease;
 }
 
-.ps-input-clear-icon:hover {
+.ps-input-clear-icon:hover,
+.ps-input-save-icon:hover {
   color: var(--text-normal);
   background-color: var(--background-modifier-hover);
 }
 
-.ps-input-clear-icon.is-hidden {
+.ps-input-save-icon.is-saved {
+  color: var(--text-accent);
+}
+
+.ps-input-save-icon.is-saved svg {
+  fill: currentColor;
+}
+
+.ps-input-clear-icon.is-hidden,
+.ps-input-save-icon.is-hidden {
   display: none;
 }
 
-.ps-input-clear-icon svg {
+.ps-input-clear-icon svg,
+.ps-input-save-icon svg {
   width: 14px;
   height: 14px;
 }
@@ -244,14 +257,94 @@
 }
 
 .ps-page-input-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 7px 12px;
   border-radius: var(--radius-m, 6px);
   background-color: var(--background-primary-alt, var(--background-secondary));
   border: 1px solid var(--background-modifier-border);
   transition: border-color 120ms ease;
+}
+
+/* 原位轻量收藏命名气泡（absolute 定位，绝不抖动主界面） */
+.ps-save-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(360px, 100%);
+  padding: 12px;
+  border-radius: var(--radius-m, 8px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s, 0 8px 24px rgba(0, 0, 0, 0.24));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-save-popover.is-hidden {
+  display: none;
+}
+
+.ps-save-popover-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ps-save-name-input {
+  width: 100%;
+}
+
+.ps-save-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s, 4px);
+  background-color: var(--background-secondary);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.ps-save-preview-query {
+  font-family: var(--font-monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+.ps-save-popover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ps-save-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.ps-save-remove-btn {
+  padding: 3px 8px;
+  border-radius: var(--radius-s, 4px);
+  border: 1px solid color-mix(in srgb, var(--text-error) 40%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--text-error) 8%, transparent);
+  color: var(--text-error);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ps-save-remove-btn:hover {
+  background-color: color-mix(in srgb, var(--text-error) 16%, transparent);
 }
 
 .ps-page-input-row:focus-within {
@@ -340,8 +433,14 @@
 }
 
 .ps-popover-option.is-selected {
-  background-color: var(--background-modifier-hover);
+  background-color: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
   color: var(--text-accent);
+  font-weight: 500;
+}
+
+.ps-popover-option.is-selected-neg {
+  background-color: color-mix(in srgb, var(--text-error) 10%, transparent);
+  color: var(--text-error);
   font-weight: 500;
 }
 
@@ -394,6 +493,7 @@
 
 .ps-chip.is-negated {
   border-color: color-mix(in srgb, var(--text-error) 45%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--text-error) 8%, transparent);
 }
 
 .ps-chip-body {
@@ -441,6 +541,33 @@
 .ps-chip-remove svg {
   width: 11px;
   height: 11px;
+}
+
+.ps-logic-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-s, 4px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.ps-logic-toggle:hover {
+  background-color: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border-hover, var(--background-modifier-border));
+}
+
+.ps-logic-toggle.is-or {
+  border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  color: var(--text-accent);
 }
 
 .ps-chip-clear-all {
@@ -524,24 +651,39 @@
 }
 
 .ps-popover-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 66px;
   padding: 4px 8px;
   border-radius: var(--radius-s, 5px);
   border: 1px solid var(--background-modifier-border);
   font-size: 12px;
-  color: var(--text-muted);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
+  transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
-.ps-popover-toggle:hover {
-  background-color: var(--background-modifier-hover);
-  color: var(--text-normal);
+.ps-popover-toggle.is-positive {
+  color: var(--text-accent);
+  border-color: color-mix(in srgb, var(--interactive-accent) 42%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--interactive-accent) 9%, transparent);
+}
+
+.ps-popover-toggle.is-positive:hover {
+  background-color: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
 }
 
 .ps-popover-toggle.is-negated {
   color: var(--text-error);
-  border-color: color-mix(in srgb, var(--text-error) 50%, var(--background-modifier-border));
+  border-color: color-mix(in srgb, var(--text-error) 45%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--text-error) 9%, transparent);
+}
+
+.ps-popover-toggle.is-negated:hover {
+  background-color: color-mix(in srgb, var(--text-error) 16%, transparent);
 }
 
 .ps-popover-confirm {
@@ -585,6 +727,51 @@
   background-color: var(--background-modifier-hover);
 }
 
+.ps-popover-option-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ps-popover-option-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ps-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: transparent;
+  flex-shrink: 0;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.ps-option-check svg {
+  width: 11px;
+  height: 11px;
+}
+
+.ps-option-check.is-pos {
+  border-color: color-mix(in srgb, var(--interactive-accent) 65%, transparent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+  color: var(--text-accent);
+}
+
+.ps-option-check.is-neg {
+  border-color: color-mix(in srgb, var(--text-error) 65%, transparent);
+  background-color: color-mix(in srgb, var(--text-error) 18%, transparent);
+  color: var(--text-error);
+}
+
 .ps-popover-option-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -598,7 +785,11 @@
 }
 
 .ps-popover-prop-suggestions {
-  margin-top: 8px;
+  margin-top: 10px;
+}
+
+.ps-popover-section-block + .ps-popover-section-block {
+  margin-top: 12px;
 }
 
 .ps-popover-section-title {
@@ -610,13 +801,13 @@
 .ps-popover-pill-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   max-height: 150px;
   overflow-y: auto;
 }
 
 .ps-popover-pill {
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: var(--radius-s, 4px);
   border: 1px solid var(--background-modifier-border);
   background-color: var(--background-secondary);
@@ -624,11 +815,40 @@
   font-size: 12px;
   cursor: pointer;
   user-select: none;
+  transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
 .ps-popover-pill:hover {
   background-color: var(--background-modifier-hover);
   color: var(--text-normal);
+}
+
+.ps-popover-pill.is-accent {
+  border-color: color-mix(in srgb, var(--interactive-accent) 42%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--interactive-accent) 9%, transparent);
+  color: var(--text-accent);
+}
+
+.ps-popover-pill.is-accent:hover,
+.ps-popover-pill.is-selected {
+  border-color: color-mix(in srgb, var(--interactive-accent) 55%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--text-accent);
+  font-weight: 500;
+}
+
+.ps-popover-pill.is-warn {
+  border-color: color-mix(in srgb, var(--text-error, #e05d5d) 45%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--text-error, #e05d5d) 9%, transparent);
+  color: var(--text-error, #e05d5d);
+}
+
+.ps-popover-pill.is-warn:hover,
+.ps-popover-pill.is-selected-neg {
+  border-color: color-mix(in srgb, var(--text-error, #e05d5d) 58%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--text-error, #e05d5d) 16%, transparent);
+  color: var(--text-error, #e05d5d);
+  font-weight: 500;
 }
 
 .ps-popover-empty {
@@ -657,6 +877,113 @@
 }
 
 /* 搜索历史区（空输入时展示在主体正中，极简扁平） */
+/* 空态置顶「已收藏查询」区 */
+.ps-saved-section {
+  padding: 6px 0 12px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  margin-bottom: 6px;
+}
+
+.ps-saved-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ps-saved-head-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-accent);
+}
+
+.ps-saved-head-icon svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.ps-history-row-icon.is-saved {
+  color: var(--text-accent);
+  opacity: 0.9;
+}
+
+.ps-history-row-icon.is-saved svg {
+  fill: currentColor;
+}
+
+.ps-saved-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ps-saved-row-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-normal);
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-saved-row-query {
+  font-family: var(--font-monospace);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+.ps-saved-logic-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 40%, transparent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+  color: var(--text-accent);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.ps-saved-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ps-saved-inline-input {
+  width: 100%;
+  height: 24px;
+  padding: 2px 8px;
+  font-size: 12.5px;
+}
+
+.ps-popover-saved-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ps-popover-saved-sub {
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ps-history-section {
   padding: 6px 0 12px 0;
   border-bottom: 1px solid var(--background-modifier-border);
@@ -1015,4 +1342,223 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* --------------------------------------------------------------------------
+   阶段 3：轻量结果分组（Group By）与 .base 导出弹窗样式
+   -------------------------------------------------------------------------- */
+.ps-filter-trigger.is-accent-active {
+  color: var(--text-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+}
+
+.ps-export-base-trigger.is-hidden {
+  display: none;
+}
+
+.ps-popover-group-sub-title {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.ps-result-group-section {
+  margin-bottom: 10px;
+}
+
+.ps-result-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 2px;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid var(--background-modifier-border);
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.ps-result-group-header:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ps-result-group-chevron,
+.ps-result-group-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.ps-result-group-chevron svg,
+.ps-result-group-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ps-result-group-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-result-group-title.is-muted {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.ps-result-group-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-faint);
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: var(--background-secondary);
+}
+
+.ps-result-group-items {
+  padding-left: 8px;
+}
+
+/* 导出 .base 弹窗 */
+.modal.ps-export-base-modal {
+  width: min(560px, 92vw);
+}
+
+.ps-export-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.ps-export-header-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-accent);
+}
+
+.ps-export-header-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.ps-export-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ps-export-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ps-export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-export-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ps-export-input {
+  width: 100%;
+}
+
+.ps-export-warnings {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-s, 5px);
+  border: 1px solid color-mix(in srgb, var(--text-warning, #d99b26) 45%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--text-warning, #d99b26) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-export-warnings.is-hidden {
+  display: none;
+}
+
+.ps-export-warning-item {
+  font-size: 12px;
+  color: var(--text-normal);
+  line-height: 1.45;
+}
+
+.ps-export-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.ps-export-copy-btn {
+  padding: 2px 8px;
+  border-radius: var(--radius-s, 4px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ps-export-copy-btn:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ps-export-preview-code {
+  width: 100%;
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: var(--radius-s, 5px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  resize: vertical;
+  margin-bottom: 14px;
+}
+
+.ps-export-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ps-export-cancel-btn {
+  padding: 5px 12px;
+  border-radius: var(--radius-s, 5px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ps-export-cancel-btn:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ps-export-submit-btn {
+  padding: 5px 14px;
+  font-size: 12.5px;
 }

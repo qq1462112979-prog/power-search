@@ -6,11 +6,12 @@ import {
   prepareText,
   TokenMatchResult,
 } from "./pinyinMatcher";
-import { parseSearchQuery } from "./queryParser";
+import { parseSearchQuery, splitFilterValues } from "./queryParser";
 import {
   ContentSnippetMatch,
   FacetCatalog,
   FilterChip,
+  FilterLogicMode,
   IndexedDocument,
   MatchRange,
   SearchMatchDetail,
@@ -29,7 +30,18 @@ export interface SearchOptions {
   includeContent?: boolean;
   limit?: number;
   sortMode?: SearchSortMode;
+  filterLogic?: FilterLogicMode;
   frecencyMap?: Record<string, FrecencyEntry>;
+}
+
+export interface DynamicFacetOptions {
+  rawQuery: string;
+  filterLogic?: FilterLogicMode;
+  enablePinyin?: boolean;
+  /** 当前打开的筛选维度，用于自排除分面统计（Exclude-Self），保证同类多值连续点选不互锁 */
+  activeKind?: FilterChip["kind"];
+  /** 在属性浮层选定具体属性名查看常用值时传入，用于排除该属性自身的值约束 */
+  activePropertyKey?: string;
 }
 
 const FRONTMATTER_REGEX = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
@@ -165,6 +177,128 @@ function computeFrecencyBonus(
 }
 
 /**
+ * 解析本地日期字符串 YYYY-MM-DD（避免 new Date(iso) 在非 UTC 时区的偏移问题）
+ */
+function parseLocalDateBounds(dateStr: string): { start: number; end: number } | null {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(dateStr.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const startDate = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (
+    startDate.getFullYear() !== year ||
+    startDate.getMonth() !== month - 1 ||
+    startDate.getDate() !== day
+  ) {
+    return null;
+  }
+  const endDate = new Date(year, month - 1, day, 23, 59, 59, 999);
+  return { start: startDate.getTime(), end: endDate.getTime() };
+}
+
+/**
+ * 评估单个修改时间表达式（mtime:）：
+ * - today / yesterday
+ * - 相对时长：24h / 7d / 2w / 3m / 1y（均表示“最近 N 时间内修改”）
+ * - 比较运算：>2026-01-01 / >=2026-01-01 / <2026-12-01 / <=2026-12-01
+ * - 闭区间：2026-01-01..2026-12-31
+ * - 单日精确：2026-12-08
+ */
+export function matchesMtimeExpression(docMtime: number, expr: string, now: number): boolean {
+  if (!docMtime || docMtime <= 0) return false;
+  const raw = expr.trim().toLowerCase();
+  if (!raw) return false;
+
+  const nowDate = new Date(now);
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  if (raw === "today" || raw === "今天") {
+    return docMtime >= startOfToday;
+  }
+
+  if (raw === "yesterday" || raw === "昨天") {
+    const startOfYesterday = startOfToday - 86_400_000;
+    return docMtime >= startOfYesterday && docMtime < startOfToday;
+  }
+
+  // 相对时长：Nh / Nd / Nw / Nm / Ny
+  const relMatch = /^(\d+)(h|d|w|m|y)$/.exec(raw);
+  if (relMatch) {
+    const amount = Number(relMatch[1]);
+    const unit = relMatch[2];
+    const unitMs =
+      unit === "h"
+        ? 3_600_000
+        : unit === "d"
+        ? 86_400_000
+        : unit === "w"
+        ? 7 * 86_400_000
+        : unit === "m"
+        ? 30 * 86_400_000
+        : 365 * 86_400_000;
+    return docMtime >= now - amount * unitMs;
+  }
+
+  // 日期区间：YYYY-MM-DD..YYYY-MM-DD（允许省略一侧）
+  if (raw.includes("..")) {
+    const [leftRaw, rightRaw] = raw.split("..");
+    const leftBounds = leftRaw?.trim() ? parseLocalDateBounds(leftRaw) : null;
+    const rightBounds = rightRaw?.trim() ? parseLocalDateBounds(rightRaw) : null;
+    if (!leftBounds && !rightBounds) return false;
+    if (leftBounds && docMtime < leftBounds.start) return false;
+    if (rightBounds && docMtime > rightBounds.end) return false;
+    return true;
+  }
+
+  // 比较运算符：>= / <= / > / <
+  const cmpMatch = /^(>=|<=|>|<)(.+)$/.exec(raw);
+  if (cmpMatch) {
+    const op = cmpMatch[1];
+    const bounds = parseLocalDateBounds(cmpMatch[2]);
+    if (!bounds) return false;
+    switch (op) {
+      case ">=":
+        return docMtime >= bounds.start;
+      case ">":
+        return docMtime > bounds.end;
+      case "<=":
+        return docMtime <= bounds.end;
+      case "<":
+        return docMtime < bounds.start;
+    }
+  }
+
+  // 单日精确匹配 YYYY-MM-DD
+  const exactDay = parseLocalDateBounds(raw);
+  if (exactDay) {
+    return docMtime >= exactDay.start && docMtime <= exactDay.end;
+  }
+
+  return false;
+}
+
+function stripLinkExtension(target: string): string {
+  return target.replace(/\.[^./]+$/, "");
+}
+
+function extractLinkBasename(target: string): string {
+  const withoutSubpath = target.split("#")[0].split("^")[0].trim();
+  const slashIdx = withoutSubpath.lastIndexOf("/");
+  const filePart = slashIdx === -1 ? withoutSubpath : withoutSubpath.slice(slashIdx + 1);
+  return stripLinkExtension(filePart);
+}
+
+/**
  * 统一检索引擎内核：
  * - 单一数据源同时服务：独立全局搜索页、极简快速切换弹窗、编辑器 [[ 双链模糊补全
  * - 支持分层相关性 + 轻量 BM25 正文打分 + 多词同行邻近奖励 + 入链权重 + 近期访问 Frecency + 多维度显式排序
@@ -173,6 +307,7 @@ export class UnifiedSearchIndex {
   private app: App;
   private docs = new Map<string, IndexedDocument>();
   private backlinkCounts = new Map<string, number>();
+  private outgoingLinksMap = new Map<string, string[]>();
   private avgDocLen = 1200;
   private isIndexing = false;
   private ready = false;
@@ -244,32 +379,58 @@ export class UnifiedSearchIndex {
   }
 
   /**
-   * 从 Obsidian 原生 metadataCache.resolvedLinks 汇总每篇笔记的被引用次数（入链数）
+   * 从 Obsidian 原生 metadataCache 同步汇总入链计数（backlinks）与正链引用列表（outgoingLinks）
    */
   refreshBacklinkCounts(): void {
     this.recomputeBacklinkCounts();
     for (const doc of this.docs.values()) {
       doc.backlinkCount = this.backlinkCounts.get(doc.path) ?? 0;
+      doc.outgoingLinks = this.outgoingLinksMap.get(doc.path) ?? [];
     }
   }
 
   private recomputeBacklinkCounts(): void {
     const counts = new Map<string, number>();
-    const resolvedLinks = (
-      this.app.metadataCache as unknown as {
-        resolvedLinks?: Record<string, Record<string, number>>;
-      }
-    )?.resolvedLinks;
+    const outgoing = new Map<string, Set<string>>();
+    const meta = this.app.metadataCache as unknown as {
+      resolvedLinks?: Record<string, Record<string, number>>;
+      unresolvedLinks?: Record<string, Record<string, number>>;
+    };
 
-    if (resolvedLinks) {
-      for (const targets of Object.values(resolvedLinks)) {
+    if (meta?.resolvedLinks) {
+      for (const [sourcePath, targets] of Object.entries(meta.resolvedLinks)) {
         if (!targets) continue;
+        let outSet = outgoing.get(sourcePath);
         for (const targetPath of Object.keys(targets)) {
           counts.set(targetPath, (counts.get(targetPath) ?? 0) + 1);
+          if (!outSet) {
+            outSet = new Set<string>();
+            outgoing.set(sourcePath, outSet);
+          }
+          outSet.add(targetPath);
         }
       }
     }
+
+    if (meta?.unresolvedLinks) {
+      for (const [sourcePath, targets] of Object.entries(meta.unresolvedLinks)) {
+        if (!targets) continue;
+        let outSet = outgoing.get(sourcePath);
+        for (const targetName of Object.keys(targets)) {
+          if (!outSet) {
+            outSet = new Set<string>();
+            outgoing.set(sourcePath, outSet);
+          }
+          outSet.add(targetName);
+        }
+      }
+    }
+
     this.backlinkCounts = counts;
+    this.outgoingLinksMap = new Map<string, string[]>();
+    for (const [sourcePath, set] of outgoing.entries()) {
+      this.outgoingLinksMap.set(sourcePath, Array.from(set));
+    }
   }
 
   private recomputeAvgDocLen(): void {
@@ -355,6 +516,43 @@ export class UnifiedSearchIndex {
       }
     }
 
+    // 4. 合并正链引用集合：优先复用 resolvedLinks/unresolvedLinks，并对 cache.links/embeds 做规范化去重
+    // 避免同一目标同时以“完整路径.md”与“短链名”两条形式重复出现
+    const outgoingLinkSet = new Set<string>(this.outgoingLinksMap.get(file.path) ?? []);
+    const resolvedBaseLowerSet = new Set<string>();
+    for (const existing of outgoingLinkSet) {
+      const b = extractLinkBasename(existing).toLowerCase();
+      if (b) resolvedBaseLowerSet.add(b);
+    }
+
+    const metaWithResolver = this.app.metadataCache as unknown as {
+      getFirstLinkpathDest?: (linkpath: string, sourcePath: string) => TFile | null;
+    };
+    const addRawLink = (rawLink: string | undefined) => {
+      if (!rawLink) return;
+      const cleanRaw = rawLink.split("#")[0].split("^")[0].trim();
+      if (!cleanRaw) return;
+      const resolvedDest = metaWithResolver.getFirstLinkpathDest?.(cleanRaw, file.path);
+      if (resolvedDest?.path) {
+        outgoingLinkSet.add(resolvedDest.path);
+        resolvedBaseLowerSet.add(resolvedDest.basename.toLowerCase());
+        return;
+      }
+      const rawBaseLower = extractLinkBasename(cleanRaw).toLowerCase();
+      if (rawBaseLower && resolvedBaseLowerSet.has(rawBaseLower)) {
+        return;
+      }
+      outgoingLinkSet.add(cleanRaw);
+      if (rawBaseLower) resolvedBaseLowerSet.add(rawBaseLower);
+    };
+
+    if (cache?.links) {
+      for (const l of cache.links) addRawLink(l.link);
+    }
+    if (cache?.embeds) {
+      for (const e of cache.embeds) addRawLink(e.link);
+    }
+
     return {
       path: file.path,
       basename: file.basename,
@@ -366,6 +564,7 @@ export class UnifiedSearchIndex {
       headings,
       headingEntries,
       backlinkCount: this.backlinkCounts.get(file.path) ?? 0,
+      outgoingLinks: Array.from(outgoingLinkSet),
       properties,
       content,
       contentLower: content.toLowerCase(),
@@ -378,52 +577,88 @@ export class UnifiedSearchIndex {
   }
 
   /**
-   * 评估结构化筛选芯片（path / file / tag / content / [property:value] / ext）是否满足条件
+   * 评估结构化筛选芯片（path / file / tag / content / [property:value] / ext / mtime / link）
+   * - 单个芯片内支持同类多值 OR（`|`，ext 同时支持 `,`），命中任一候选值即成立
+   * - 排除态（negated）遵循德摩根律：!(v1 || v2)，即“既不是 v1 也不是 v2”
    */
-  private matchesChip(doc: IndexedDocument, chip: FilterChip, enablePinyin: boolean): boolean {
-    const valLower = chip.value.toLowerCase();
+  private matchesChip(
+    doc: IndexedDocument,
+    chip: FilterChip,
+    enablePinyin: boolean,
+    now: number
+  ): boolean {
+    const candidates = splitFilterValues(chip.value, chip.kind);
     let matched = false;
 
     switch (chip.kind) {
       case "path": {
-        matched =
-          doc.path.toLowerCase().includes(valLower) ||
-          matchSingleToken(doc.preparedFolder, chip.value, enablePinyin) !== null;
+        matched = candidates.some((val) => {
+          const valLower = val.toLowerCase();
+          return (
+            doc.path.toLowerCase().includes(valLower) ||
+            matchSingleToken(doc.preparedFolder, val, enablePinyin) !== null
+          );
+        });
         break;
       }
       case "file": {
-        matched = matchSingleToken(doc.preparedBasename, chip.value, enablePinyin) !== null;
-        break;
-      }
-      case "tag": {
-        matched = doc.tags.some(
-          (t) =>
-            t.toLowerCase() === valLower ||
-            t.toLowerCase().startsWith(`${valLower}/`) ||
-            t.toLowerCase().includes(valLower)
+        matched = candidates.some(
+          (val) => matchSingleToken(doc.preparedBasename, val, enablePinyin) !== null
         );
         break;
       }
+      case "tag": {
+        matched = candidates.some((val) => {
+          const valLower = val.toLowerCase();
+          return doc.tags.some(
+            (t) =>
+              t.toLowerCase() === valLower ||
+              t.toLowerCase().startsWith(`${valLower}/`) ||
+              t.toLowerCase().includes(valLower)
+          );
+        });
+        break;
+      }
       case "content": {
-        matched = doc.contentLower.includes(valLower);
+        matched = candidates.some((val) => doc.contentLower.includes(val.toLowerCase()));
         break;
       }
       case "ext": {
-        const candidates = valLower
-          .split(",")
-          .map((s) => s.replace(/^\.+/, "").trim())
-          .filter(Boolean);
         matched = candidates.includes(doc.extension);
+        break;
+      }
+      case "mtime": {
+        matched = candidates.some((val) => matchesMtimeExpression(doc.mtime, val, now));
+        break;
+      }
+      case "link": {
+        matched = candidates.some((val) => {
+          const valLower = val.toLowerCase();
+          return doc.outgoingLinks.some((target) => {
+            const targetLower = target.toLowerCase();
+            if (targetLower.includes(valLower)) return true;
+            const targetBase = extractLinkBasename(target);
+            if (!targetBase) return false;
+            if (targetBase.toLowerCase().includes(valLower)) return true;
+            return enablePinyin
+              ? matchSingleToken(prepareText(targetBase), val, true) !== null
+              : false;
+          });
+        });
         break;
       }
       case "property": {
         const targetKeyLower = (chip.key ?? "").toLowerCase();
         for (const [k, vals] of Object.entries(doc.properties)) {
           if (k.toLowerCase() === targetKeyLower) {
-            if (!valLower) {
+            if (candidates.length === 0) {
+              // [prop] 检查存在且非空；-[prop] 则精准筛出缺失或留空的文档
               matched = vals.length > 0;
             } else {
-              matched = vals.some((v) => v.toLowerCase().includes(valLower));
+              matched = candidates.some((val) => {
+                const valLower = val.toLowerCase();
+                return vals.some((v) => v.toLowerCase().includes(valLower));
+              });
             }
             if (matched) break;
           }
@@ -443,6 +678,7 @@ export class UnifiedSearchIndex {
     const includeContent = options.includeContent ?? options.mode === "global";
     const limit = options.limit ?? 60;
     const sortMode: SearchSortMode = options.sortMode ?? "relevance";
+    const filterLogic: FilterLogicMode = options.filterLogic ?? "and";
     const frecencyMap = options.frecencyMap;
     const now = Date.now();
 
@@ -476,20 +712,45 @@ export class UnifiedSearchIndex {
         .slice(0, limit);
     }
 
+    const positiveChips = parsed.chips.filter((c) => !c.negated);
+    const negativeChips = parsed.chips.filter((c) => c.negated);
     const results: SearchMatchDetail[] = [];
 
     for (const doc of this.docs.values()) {
-      // 1. 先过结构化筛选芯片（必须全部满足）
-      let passedChips = true;
-      for (const chip of parsed.chips) {
-        if (!this.matchesChip(doc, chip, enablePinyin)) {
-          passedChips = false;
+      // 1. 先过负向排除芯片（排除条件始终全局 AND 生效）
+      let passedNegative = true;
+      for (const chip of negativeChips) {
+        if (!this.matchesChip(doc, chip, enablePinyin, now)) {
+          passedNegative = false;
           break;
         }
       }
-      if (!passedChips) continue;
+      if (!passedNegative) continue;
 
-      // 2. 过排除词（任一命中即排除）
+      // 2. 再过正向筛选芯片（支持 AND 全部满足 / OR 任一满足）
+      const matchedPositiveChips: FilterChip[] = [];
+      if (positiveChips.length > 0) {
+        if (filterLogic === "or") {
+          for (const chip of positiveChips) {
+            if (this.matchesChip(doc, chip, enablePinyin, now)) {
+              matchedPositiveChips.push(chip);
+            }
+          }
+          if (matchedPositiveChips.length === 0) continue;
+        } else {
+          let passedAll = true;
+          for (const chip of positiveChips) {
+            if (!this.matchesChip(doc, chip, enablePinyin, now)) {
+              passedAll = false;
+              break;
+            }
+            matchedPositiveChips.push(chip);
+          }
+          if (!passedAll) continue;
+        }
+      }
+
+      // 3. 过排除词（任一命中即排除）
       let excluded = false;
       for (const ex of parsed.excludedTerms) {
         const exLower = ex.toLowerCase();
@@ -504,8 +765,11 @@ export class UnifiedSearchIndex {
       }
       if (excluded) continue;
 
-      // 3. 多词空格乱序分层打分
-      let totalScore = 0;
+      // 4. 多词空格乱序分层打分（OR 模式下命中更多筛选条件的文档自然靠前）
+      let totalScore =
+        filterLogic === "or" && positiveChips.length > 1
+          ? matchedPositiveChips.length * 18
+          : 0;
       const matchedFields: SearchMatchDetail["matchedFields"] = new Set();
       const basenameRanges: MatchRange[] = [];
       const folderRanges: MatchRange[] = [];
@@ -513,13 +777,17 @@ export class UnifiedSearchIndex {
       let matchedHeading: SearchMatchDetail["matchedHeading"];
       const contentMatchedTerms: string[] = [];
 
-      for (const chip of parsed.chips) {
-        if (!chip.negated && chip.kind === "content") {
-          contentMatchedTerms.push(chip.value);
+      for (const chip of matchedPositiveChips) {
+        if (chip.kind === "content") {
+          for (const v of splitFilterValues(chip.value, "content")) {
+            if (doc.contentLower.includes(v.toLowerCase())) {
+              contentMatchedTerms.push(v);
+            }
+          }
           matchedFields.add("content");
-        } else if (!chip.negated && chip.kind === "tag") {
+        } else if (chip.kind === "tag") {
           matchedFields.add("tag");
-        } else if (!chip.negated && chip.kind === "property") {
+        } else if (chip.kind === "property") {
           matchedFields.add("property");
         }
       }
@@ -750,21 +1018,149 @@ export class UnifiedSearchIndex {
   }
 
   /**
-   * 汇总全库目录、标签、Frontmatter 属性与文件类型（后缀），供可视化筛选栏点选
+   * 汇总全库目录、标签、Frontmatter 属性、文件类型与引用目标（静态全库口径）
    */
   getFacetCatalog(): FacetCatalog {
-    const folderSet = new Set<string>();
-    const tagCounts = new Map<string, number>();
-    const propMap = new Map<string, { count: number; values: Set<string> }>();
-    const extCounts = new Map<string, number>();
+    return this.buildFacetCatalogFromDocs(Array.from(this.docs.values()), false);
+  }
 
+  /**
+   * 动态分面统计（Exclude-Self 自排除分面策略）：
+   * - 根据当前已加入的筛选条件与自由关键词实时收窄各筛选菜单的选项与计数
+   * - 对于支持同类多值连续点选的当前维度（ext / path / 指定属性 key 的常用值），
+   *   自动排除该维度自身的芯片约束，避免点选一项后其它候选计数归零或无法取消勾选
+   * - 在 OR 芯片模式下放开正向芯片，仅按自由词与排除项约束，确保仍可选入新并集分支
+   */
+  getDynamicFacetCatalog(options: DynamicFacetOptions): FacetCatalog {
+    const raw = (options.rawQuery ?? "").trim();
+    if (!raw) {
+      return this.getFacetCatalog();
+    }
+
+    const enablePinyin = options.enablePinyin ?? true;
+    const filterLogic: FilterLogicMode = options.filterLogic ?? "and";
+    const activeKind = options.activeKind;
+    const activePropLower = (options.activePropertyKey ?? "").trim().toLowerCase();
+    const now = Date.now();
+
+    const parsed = parseSearchQuery(raw);
+    const isSelfDimensionChip = (c: FilterChip): boolean => {
+      if (activeKind === "ext" && c.kind === "ext") return true;
+      if (activeKind === "path" && c.kind === "path") return true;
+      if (
+        activeKind === "property" &&
+        activePropLower &&
+        c.kind === "property" &&
+        (c.key ?? "").toLowerCase() === activePropLower &&
+        c.value.trim().length > 0
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const negativeChips = parsed.chips.filter((c) => c.negated && !isSelfDimensionChip(c));
+    const positiveChips = parsed.chips.filter((c) => {
+      if (c.negated) return false;
+      if (filterLogic === "or") return false;
+      if (isSelfDimensionChip(c)) return false;
+      return true;
+    });
+
+    const hasFilter =
+      parsed.terms.length > 0 ||
+      parsed.excludedTerms.length > 0 ||
+      negativeChips.length > 0 ||
+      positiveChips.length > 0;
+
+    if (!hasFilter) {
+      return this.getFacetCatalog();
+    }
+
+    const subsetDocs: IndexedDocument[] = [];
     for (const doc of this.docs.values()) {
+      let ok = true;
+      for (const chip of negativeChips) {
+        if (!this.matchesChip(doc, chip, enablePinyin, now)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      for (const chip of positiveChips) {
+        if (!this.matchesChip(doc, chip, enablePinyin, now)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      let excluded = false;
+      for (const ex of parsed.excludedTerms) {
+        const exLower = ex.toLowerCase();
+        if (
+          doc.path.toLowerCase().includes(exLower) ||
+          doc.contentLower.includes(exLower) ||
+          doc.tags.some((t) => t.toLowerCase().includes(exLower))
+        ) {
+          excluded = true;
+          break;
+        }
+      }
+      if (excluded) continue;
+
+      if (parsed.terms.length > 0 && !this.matchesAllFreeTerms(doc, parsed.terms, enablePinyin)) {
+        continue;
+      }
+
+      subsetDocs.push(doc);
+    }
+
+    return this.buildFacetCatalogFromDocs(subsetDocs, true);
+  }
+
+  private matchesAllFreeTerms(
+    doc: IndexedDocument,
+    terms: string[],
+    enablePinyin: boolean
+  ): boolean {
+    for (const term of terms) {
+      const termLower = term.toLowerCase();
+      if (matchSingleToken(doc.preparedBasename, term, enablePinyin) !== null) continue;
+      if (doc.preparedAliases.some((a) => matchSingleToken(a, term, enablePinyin) !== null)) {
+        continue;
+      }
+      if (doc.folder && matchSingleToken(doc.preparedFolder, term, enablePinyin) !== null) {
+        continue;
+      }
+      if (doc.headingEntries.some((h) => matchSingleToken(h.prepared, term, enablePinyin) !== null)) {
+        continue;
+      }
+      if (doc.tags.some((t) => t.toLowerCase().includes(termLower))) continue;
+      if (doc.contentLower.includes(termLower)) continue;
+      return false;
+    }
+    return true;
+  }
+
+  private buildFacetCatalogFromDocs(
+    docs: IndexedDocument[],
+    isSubset: boolean
+  ): FacetCatalog {
+    const folderCounts = new Map<string, number>();
+    const tagCounts = new Map<string, number>();
+    const propMap = new Map<string, { count: number; valueCounts: Map<string, number> }>();
+    const extCounts = new Map<string, number>();
+    const subsetLinkTargetCounts = new Map<string, number>();
+
+    for (const doc of docs) {
       if (doc.folder) {
         const parts = doc.folder.split("/");
         let acc = "";
         for (const p of parts) {
           acc = acc ? `${acc}/${p}` : p;
-          folderSet.add(acc);
+          folderCounts.set(acc, (folderCounts.get(acc) ?? 0) + 1);
         }
       }
 
@@ -773,11 +1169,13 @@ export class UnifiedSearchIndex {
       }
 
       for (const [key, vals] of Object.entries(doc.properties)) {
-        const entry = propMap.get(key) ?? { count: 0, values: new Set<string>() };
+        const entry = propMap.get(key) ?? { count: 0, valueCounts: new Map<string, number>() };
         entry.count += 1;
+        const seenInDoc = new Set<string>();
         for (const v of vals) {
-          if (v.length <= 48 && entry.values.size < 30) {
-            entry.values.add(v);
+          if (v.length <= 48 && !seenInDoc.has(v)) {
+            seenInDoc.add(v);
+            entry.valueCounts.set(v, (entry.valueCounts.get(v) ?? 0) + 1);
           }
         }
         propMap.set(key, entry);
@@ -786,23 +1184,99 @@ export class UnifiedSearchIndex {
       if (doc.extension) {
         extCounts.set(doc.extension, (extCounts.get(doc.extension) ?? 0) + 1);
       }
+
+      if (isSubset && doc.outgoingLinks.length > 0) {
+        // 单篇文档内按不带路径的目标名（小写）去重，避免同一引用重复计数
+        const seenTargetNamesInDoc = new Set<string>();
+        for (const target of doc.outgoingLinks) {
+          const knownDoc = this.docs.get(target);
+          const basename = (knownDoc ? knownDoc.basename : extractLinkBasename(target) || target).trim();
+          const key = basename.toLowerCase();
+          if (!key || seenTargetNamesInDoc.has(key)) continue;
+          seenTargetNamesInDoc.add(key);
+          subsetLinkTargetCounts.set(basename, (subsetLinkTargetCounts.get(basename) ?? 0) + 1);
+        }
+      }
     }
 
-    const folders = Array.from(folderSet).sort((a, b) => NATURAL_COLLATOR.compare(a, b));
+    const folderEntries = Array.from(folderCounts.entries())
+      .map(([folder, count]) => ({ folder, count }))
+      .sort((a, b) => NATURAL_COLLATOR.compare(a.folder, b.folder));
+    const folders = folderEntries.map((item) => item.folder);
+
     const tags = Array.from(tagCounts.entries())
       .map(([tag, count]) => ({ tag, count }))
       .sort((a, b) => b.count - a.count || NATURAL_COLLATOR.compare(a.tag, b.tag));
+
     const properties = Array.from(propMap.entries())
-      .map(([key, info]) => ({
-        key,
-        count: info.count,
-        values: Array.from(info.values).sort((a, b) => NATURAL_COLLATOR.compare(a, b)),
-      }))
+      .map(([key, info]) => {
+        const sortedVals = Array.from(info.valueCounts.entries())
+          .sort((a, b) => b[1] - a[1] || NATURAL_COLLATOR.compare(a[0], b[0]))
+          .slice(0, 40);
+        const valueCounts: Record<string, number> = {};
+        for (const [val, cnt] of sortedVals) {
+          valueCounts[val] = cnt;
+        }
+        return {
+          key,
+          count: info.count,
+          values: sortedVals.map(([val]) => val),
+          valueCounts,
+        };
+      })
       .sort((a, b) => b.count - a.count || NATURAL_COLLATOR.compare(a.key, b.key));
+
     const extensions = Array.from(extCounts.entries())
       .map(([ext, count]) => ({ ext, count }))
       .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext));
 
-    return { folders, tags, properties, extensions };
+    let linkTargets: { path: string; basename: string; backlinkCount: number }[];
+    if (isSubset) {
+      const targetMap = new Map<string, { path: string; basename: string; backlinkCount: number }>();
+      for (const [basename, count] of subsetLinkTargetCounts.entries()) {
+        const key = basename.toLowerCase();
+        const existing = targetMap.get(key);
+        if (existing) {
+          existing.backlinkCount += count;
+        } else {
+          targetMap.set(key, { path: basename, basename, backlinkCount: count });
+        }
+      }
+      linkTargets = Array.from(targetMap.values()).sort(
+        (a, b) =>
+          b.backlinkCount - a.backlinkCount || NATURAL_COLLATOR.compare(a.basename, b.basename)
+      );
+    } else {
+      // 全库模式下同样按不带路径的 basename 合并去重，只保留干净参考形式
+      const targetMap = new Map<string, { path: string; basename: string; backlinkCount: number }>();
+      for (const doc of this.docs.values()) {
+        if (doc.extension !== "md" && doc.backlinkCount <= 0) continue;
+        const key = doc.basename.toLowerCase();
+        const existing = targetMap.get(key);
+        if (existing) {
+          existing.backlinkCount += doc.backlinkCount;
+        } else {
+          targetMap.set(key, {
+            path: doc.path,
+            basename: doc.basename,
+            backlinkCount: doc.backlinkCount,
+          });
+        }
+      }
+      linkTargets = Array.from(targetMap.values()).sort(
+        (a, b) =>
+          b.backlinkCount - a.backlinkCount || NATURAL_COLLATOR.compare(a.basename, b.basename)
+      );
+    }
+
+    return {
+      folders,
+      folderEntries,
+      tags,
+      properties,
+      extensions,
+      linkTargets,
+      totalDocs: docs.length,
+    };
   }
 }

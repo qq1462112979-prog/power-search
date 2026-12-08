@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { UnifiedSearchIndex } from "../src/engine/searchIndex";
+import { matchesMtimeExpression, UnifiedSearchIndex } from "../src/engine/searchIndex";
 
 interface MockFileSpec {
   path: string;
@@ -10,6 +10,7 @@ interface MockFileSpec {
   frontmatter?: Record<string, unknown>;
   tags?: string[];
   headings?: string[];
+  links?: string[];
 }
 
 function createMockApp(specs: MockFileSpec[]) {
@@ -35,6 +36,7 @@ function createMockApp(specs: MockFileSpec[]) {
           frontmatter: spec.frontmatter,
           tags: (spec.tags ?? []).map((t) => ({ tag: t.startsWith("#") ? t : `#${t}` })),
           headings: (spec.headings ?? []).map((h, i) => ({ heading: h, level: (i % 3) + 1 })),
+          links: (spec.links ?? []).map((link) => ({ link })),
         };
       },
     },
@@ -191,5 +193,154 @@ describe("UnifiedSearchIndex integration", () => {
     const catalog = index.getFacetCatalog();
     expect(catalog.extensions.some((e) => e.ext === "md" && e.count === 3)).toBe(true);
     expect(catalog.extensions.some((e) => e.ext === "png" && e.count === 1)).toBe(true);
+  });
+
+  it("supports multi-value OR, chip-level AND/OR toggle, mtime ranges, empty property checks, and link: predicate", async () => {
+    const now = Date.now();
+    const dayMs = 86_400_000;
+
+    const app = createMockApp([
+      {
+        path: "Notes/悬架概念.md",
+        basename: "悬架概念",
+        mtime: now - 2 * dayMs, // 2 天前修改
+        content: "讨论双叉臂悬架结构。",
+        frontmatter: { type: "概念", tags: ["底盘"] },
+        // 同时提供原始短链名，用于验证与 resolvedLinks 完整路径不会重复生成两条引用目标
+        links: ["制动规范"],
+      },
+      {
+        path: "Notes/制动规范.md",
+        basename: "制动规范",
+        mtime: now - 15 * dayMs, // 15 天前修改
+        content: "ABS 制动规范说明。",
+        frontmatter: { type: "规范", tags: ["安全"] },
+      },
+      {
+        path: "Inbox/待整理随笔.md",
+        basename: "待整理随笔",
+        mtime: now - 45 * dayMs, // 45 天前修改
+        content: "还没分类的草稿笔记。",
+        frontmatter: { type: "" }, // 显式留空的属性也应视为缺失/为空
+      },
+      {
+        path: "Assets/总布置图纸.pdf",
+        basename: "总布置图纸",
+        extension: "pdf",
+        mtime: now - 1 * dayMs,
+        content: "",
+      },
+    ]);
+
+    (app.metadataCache as Record<string, unknown>).resolvedLinks = {
+      "Notes/悬架概念.md": { "Notes/制动规范.md": 1 },
+      "Inbox/待整理随笔.md": { "Notes/制动规范.md": 1 },
+    };
+
+    const index = new UnifiedSearchIndex(app as never);
+    await index.buildFullIndex();
+
+    // 1. 同类多值 OR：[type:概念|规范] 与德摩根律排除 -[type:概念|规范]
+    const multiProp = index.search("[type:概念|规范]", { mode: "global" });
+    expect(multiProp.map((r) => r.doc.basename).sort()).toEqual(["制动规范", "悬架概念"]);
+
+    const excludedMultiProp = index.search("-[type:概念|规范] ext:md", { mode: "global" });
+    expect(excludedMultiProp.map((r) => r.doc.basename)).toEqual(["待整理随笔"]);
+
+    // 2. ext:md,pdf 逗号多值 OR
+    const multiExt = index.search("ext:md,pdf", { mode: "global" });
+    expect(multiExt).toHaveLength(4);
+
+    // 3. 芯片间 AND vs OR，且排除项在 OR 模式下依然全局生效
+    const andRes = index.search("[type:概念] tag:#安全", { mode: "global", filterLogic: "and" });
+    expect(andRes).toHaveLength(0);
+
+    const orRes = index.search("[type:概念] tag:#安全", { mode: "global", filterLogic: "or" });
+    expect(orRes.map((r) => r.doc.basename).sort()).toEqual(["制动规范", "悬架概念"]);
+
+    const orWithNeg = index.search("[type:概念] tag:#安全 -tag:#底盘", {
+      mode: "global",
+      filterLogic: "or",
+    });
+    expect(orWithNeg.map((r) => r.doc.basename)).toEqual(["制动规范"]);
+
+    // 4. 属性存在性与空值检查：[type] 与 -[type]（包含空字符串 type: ""）
+    const hasType = index.search("[type]", { mode: "global" });
+    expect(hasType.map((r) => r.doc.basename).sort()).toEqual(["制动规范", "悬架概念"]);
+
+    const missingType = index.search("-[type] ext:md", { mode: "global" });
+    expect(missingType.map((r) => r.doc.basename)).toEqual(["待整理随笔"]);
+
+    // 5. 修改时间谓词 mtime:7d 与 -mtime:30d（超过 30 天未修改）
+    const recent7d = index.search("mtime:7d ext:md", { mode: "global" });
+    expect(recent7d.map((r) => r.doc.basename)).toEqual(["悬架概念"]);
+
+    const stale30d = index.search("-mtime:30d ext:md", { mode: "global" });
+    expect(stale30d.map((r) => r.doc.basename)).toEqual(["待整理随笔"]);
+
+    // 5.1 绝对日期区间表达式纯函数测试
+    const sampleDate = new Date(2026, 4, 15, 14, 30, 0).getTime(); // 2026-05-15
+    expect(matchesMtimeExpression(sampleDate, "2026-05-01..2026-05-31", now)).toBe(true);
+    expect(matchesMtimeExpression(sampleDate, ">2026-05-10", now)).toBe(true);
+    expect(matchesMtimeExpression(sampleDate, "<2026-05-10", now)).toBe(false);
+
+    // 6. 引用关系 link:（支持中文与拼音首字母匹配目标笔记）
+    const linkedByName = index.search("link:制动规范", { mode: "global" });
+    expect(linkedByName.map((r) => r.doc.basename).sort()).toEqual(["待整理随笔", "悬架概念"]);
+
+    const linkedByPinyin = index.search("link:zdgf", { mode: "global", enablePinyin: true });
+    expect(linkedByPinyin.map((r) => r.doc.basename).sort()).toEqual(["待整理随笔", "悬架概念"]);
+
+    const catalog = index.getFacetCatalog();
+    expect(catalog.linkTargets[0]).toMatchObject({
+      basename: "制动规范",
+      backlinkCount: 2,
+    });
+
+    // 7. 动态分面联动与 Exclude-Self 自排除验证
+    // 7.1 加入 path:Notes 后，ext 菜单只剩 Notes 下的 md（不再显示 Assets 的 pdf），tag 只剩底盘/安全
+    const notesExtFacet = index.getDynamicFacetCatalog({
+      rawQuery: "path:Notes",
+      activeKind: "ext",
+    });
+    expect(notesExtFacet.extensions).toEqual([{ ext: "md", count: 2 }]);
+    expect(notesExtFacet.tags.map((t) => t.tag).sort()).toEqual(["安全", "底盘"]);
+
+    // 7.2 已选 ext:md 时，留在 ext 菜单（Exclude-Self）仍能看到 pdf 以便连续多选；
+    //     但切到 path 菜单时，Assets（仅含 pdf）已自动消失
+    const extSelfFacet = index.getDynamicFacetCatalog({
+      rawQuery: "ext:md",
+      activeKind: "ext",
+    });
+    expect(extSelfFacet.extensions.some((e) => e.ext === "pdf" && e.count === 1)).toBe(true);
+
+    const pathUnderMdFacet = index.getDynamicFacetCatalog({
+      rawQuery: "ext:md",
+      activeKind: "path",
+    });
+    expect(pathUnderMdFacet.folders).not.toContain("Assets");
+    expect(pathUnderMdFacet.folderEntries).toEqual([
+      { folder: "Inbox", count: 1 },
+      { folder: "Notes", count: 2 },
+    ]);
+
+    // 7.3 已选 [type:概念] 时，查看属性 type 常用值（Exclude-Self）依然能看到 规范 供多选
+    const propSelfFacet = index.getDynamicFacetCatalog({
+      rawQuery: "[type:概念]",
+      activeKind: "property",
+      activePropertyKey: "type",
+    });
+    const typeEntry = propSelfFacet.properties.find((p) => p.key === "type");
+    expect(typeEntry?.values.sort()).toEqual(["概念", "规范"]);
+    expect(typeEntry?.valueCounts["规范"]).toBe(1);
+
+    // 7.4 子集引用分面：resolvedLinks 完整路径与 cache.links 短链名应合并为 1 条不带路径短名且不重复计数
+    const linkFacet = index.getDynamicFacetCatalog({
+      rawQuery: "ext:md",
+      activeKind: "link",
+    });
+    expect(linkFacet.linkTargets).toEqual([
+      { path: "制动规范", basename: "制动规范", backlinkCount: 2 },
+    ]);
   });
 });

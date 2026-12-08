@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   appendFilterToQuery,
   formatFilterToken,
+  hasFilterValueInQuery,
   parseSearchQuery,
   removeChipFromQuery,
+  splitFilterValues,
   toggleChipNegationInQuery,
+  toggleFilterValueInQuery,
 } from "../src/engine/queryParser";
 
 describe("queryParser", () => {
@@ -102,5 +105,56 @@ describe("queryParser", () => {
     expect(parsed.chips[3]).toMatchObject({ kind: "ext", value: "pdf", negated: false });
     expect(parsed.chips[4]).toMatchObject({ kind: "ext", value: "png", negated: true });
     expect(formatFilterToken({ kind: "ext", value: ".PDF" })).toBe("ext:pdf");
+  });
+
+  it("supports multi-value OR syntax, auto-merging same-field filters, mtime: and link:", () => {
+    // 1. 解析多值与新增谓词
+    const parsed = parseSearchQuery(
+      '[type:概念|规范] ext:md,pdf #底盘|#车身 mtime:7d -link:旧架构'
+    );
+    expect(parsed.chips).toHaveLength(5);
+    expect(parsed.chips[0]).toMatchObject({ kind: "property", key: "type", value: "概念|规范" });
+    expect(parsed.chips[1]).toMatchObject({ kind: "ext", value: "md|pdf" });
+    expect(parsed.chips[2]).toMatchObject({ kind: "tag", value: "底盘|车身" });
+    expect(parsed.chips[3]).toMatchObject({ kind: "mtime", value: "7d", negated: false });
+    expect(parsed.chips[4]).toMatchObject({ kind: "link", value: "旧架构", negated: true });
+    expect(splitFilterValues("md,pdf", "ext")).toEqual(["md", "pdf"]);
+
+    // 2. 同字段正向连续追加自动合并为多值 OR
+    let q = "[type:概念]";
+    q = appendFilterToQuery(q, { kind: "property", key: "type", value: "规范" });
+    expect(q.trim()).toBe("[type:概念|规范]");
+    // 重复添加已有子值不产生重复
+    expect(appendFilterToQuery(q, { kind: "property", key: "type", value: "概念" })).toBe(q);
+
+    // 3. ext 自动合并为多值 OR
+    let extQ = appendFilterToQuery("", { kind: "ext", value: "md" });
+    extQ = appendFilterToQuery(extQ, { kind: "ext", value: "pdf" });
+    expect(extQ.trim()).toBe("ext:md|pdf");
+
+    // 4. 同向 mtime 自动替换而不是叠加冲突条件
+    let timeQ = appendFilterToQuery("底盘", { kind: "mtime", value: "7d" });
+    timeQ = appendFilterToQuery(timeQ, { kind: "mtime", value: "30d" });
+    expect(timeQ.trim()).toBe("底盘 mtime:30d");
+
+    // 5. 连续多选 Toggle：点选合并，再点精准取消单个子值，全部取消则移除整颗芯片
+    let toggleQ = toggleFilterValueInQuery("", { kind: "ext", value: "md" });
+    toggleQ = toggleFilterValueInQuery(toggleQ, { kind: "ext", value: "pdf" });
+    expect(toggleQ.trim()).toBe("ext:md|pdf");
+    expect(hasFilterValueInQuery(toggleQ, { kind: "ext", value: "pdf" })).toBe(true);
+
+    toggleQ = toggleFilterValueInQuery(toggleQ, { kind: "ext", value: "md" });
+    expect(toggleQ.trim()).toBe("ext:pdf");
+    expect(hasFilterValueInQuery(toggleQ, { kind: "ext", value: "md" })).toBe(false);
+
+    toggleQ = toggleFilterValueInQuery(toggleQ, { kind: "ext", value: "pdf" });
+    expect(toggleQ.trim()).toBe("");
+
+    // 6. 排除态同向合并与逐项取消（德摩根律）
+    let negQ = toggleFilterValueInQuery("", { kind: "ext", value: "png", negated: true });
+    negQ = toggleFilterValueInQuery(negQ, { kind: "ext", value: "lnk", negated: true });
+    expect(negQ.trim()).toBe("-ext:png|lnk");
+    negQ = toggleFilterValueInQuery(negQ, { kind: "ext", value: "png", negated: true });
+    expect(negQ.trim()).toBe("-ext:lnk");
   });
 });

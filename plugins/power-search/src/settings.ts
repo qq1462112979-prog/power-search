@@ -1,6 +1,6 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
 import { FrecencyEntry } from "./engine/searchIndex";
-import { OpenTargetMode, SearchSortMode } from "./engine/types";
+import { OpenTargetMode, SavedQueryItem, SearchSortMode } from "./engine/types";
 import type PowerSearchPlugin from "./main";
 
 export interface PowerSearchSettings {
@@ -26,6 +26,10 @@ export interface PowerSearchSettings {
   maxHistoryItems: number;
   /** 持久化的全局搜索历史（按最近优先排序） */
   searchHistory: string[];
+  /** 已收藏/置顶的常用查询（轻量 Saved Views） */
+  savedQueries: SavedQueryItem[];
+  /** 上次导出 .base 文件的目标目录（为空时自动探测库内已有 .base 所在目录） */
+  lastBaseExportFolder: string;
   /** 近期打开文件频次记录（用于快速切换与检索 Frecency 热度加权，最多保留 200 条） */
   recentOpens: Record<string, FrecencyEntry>;
 }
@@ -42,6 +46,8 @@ export const DEFAULT_SETTINGS: PowerSearchSettings = {
   maxResults: 60,
   maxHistoryItems: 20,
   searchHistory: [],
+  savedQueries: [],
+  lastBaseExportFolder: "",
   recentOpens: {},
 };
 

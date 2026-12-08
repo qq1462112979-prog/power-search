@@ -1,6 +1,7 @@
 import { EditorSuggest, Notice, Plugin, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
 import { UnifiedWikiLinkSuggest } from "./editor/WikiLinkSuggest";
 import { UnifiedSearchIndex } from "./engine/searchIndex";
+import { FilterLogicMode, SavedQueryItem, SearchGroupMode, SearchSortMode } from "./engine/types";
 import { NativeSearchOverrideManager } from "./nativeSearchOverride";
 import { DEFAULT_SETTINGS, PowerSearchSettings, PowerSearchSettingTab } from "./settings";
 import { GLOBAL_SEARCH_VIEW_TYPE, GlobalSearchView } from "./ui/GlobalSearchView";
@@ -159,6 +160,9 @@ export default class PowerSearchPlugin extends Plugin {
     if (!Array.isArray(this.settings.searchHistory)) {
       this.settings.searchHistory = [];
     }
+    if (!Array.isArray(this.settings.savedQueries)) {
+      this.settings.savedQueries = [];
+    }
     if (!this.settings.recentOpens || typeof this.settings.recentOpens !== "object") {
       this.settings.recentOpens = {};
     }
@@ -241,6 +245,71 @@ export default class PowerSearchPlugin extends Plugin {
 
   async clearSearchHistory(): Promise<void> {
     this.settings.searchHistory = [];
+    await this.saveData(this.settings);
+  }
+
+  /**
+   * 按规范化查询字符串 + 多芯片逻辑模式查找是否已收藏
+   */
+  findSavedQuery(rawQuery: string, filterLogic: FilterLogicMode = "and"): SavedQueryItem | undefined {
+    const normalized = rawQuery.trim();
+    if (!normalized) return undefined;
+    return this.settings.savedQueries.find(
+      (item) => item.query.trim() === normalized && (item.filterLogic ?? "and") === filterLogic
+    );
+  }
+
+  /**
+   * 收藏或更新一条常用查询（轻量 Saved View）
+   */
+  async saveOrUpdateSavedQuery(input: {
+    name: string;
+    query: string;
+    filterLogic: FilterLogicMode;
+    sortMode?: SearchSortMode;
+    groupMode?: SearchGroupMode;
+  }): Promise<SavedQueryItem | null> {
+    const query = input.query.trim();
+    if (!query) return null;
+
+    const cleanName = input.name.trim();
+    const existing = this.findSavedQuery(query, input.filterLogic);
+    if (existing) {
+      existing.name = cleanName;
+      existing.sortMode = input.sortMode;
+      existing.groupMode = input.groupMode;
+      // 更新后置顶，保持常用项在最上方
+      this.settings.savedQueries = [
+        existing,
+        ...this.settings.savedQueries.filter((item) => item.id !== existing.id),
+      ];
+      await this.saveData(this.settings);
+      return existing;
+    }
+
+    const created: SavedQueryItem = {
+      id: `sq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      query,
+      filterLogic: input.filterLogic,
+      sortMode: input.sortMode,
+      groupMode: input.groupMode,
+      createdAt: Date.now(),
+    };
+    this.settings.savedQueries = [created, ...this.settings.savedQueries];
+    await this.saveData(this.settings);
+    return created;
+  }
+
+  async renameSavedQuery(id: string, nextName: string): Promise<void> {
+    const target = this.settings.savedQueries.find((item) => item.id === id);
+    if (!target) return;
+    target.name = nextName.trim();
+    await this.saveData(this.settings);
+  }
+
+  async removeSavedQuery(id: string): Promise<void> {
+    this.settings.savedQueries = this.settings.savedQueries.filter((item) => item.id !== id);
     await this.saveData(this.settings);
   }
 
