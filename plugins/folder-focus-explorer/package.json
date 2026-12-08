@@ -1,0 +1,24 @@
+{
+  "name": "folder-focus-explorer",
+  "version": "1.0.0",
+  "description": "Windows Explorer-style folder drill-down navigation with breadcrumbs for Obsidian native file explorer",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "builtin-modules": "^5.0.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "latest",
+    "tslib": "^2.8.1",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "obsidian-power-plugins": "file:../.."
+  }
+}

@@ -1,0 +1,214 @@
+/* ==========================================================================
+   Folder Focus Explorer - Native Breadcrumb Bar & Collapsed Active Ancestor
+   ========================================================================== */
+
+/* 1. 顶部两行式导航容器：独立操作行 + 仿 Obsidian 原生样式纯文本路径行 */
+.ffe-breadcrumb-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 10px 6px 10px;
+  margin: 0 0 4px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  box-sizing: border-box;
+}
+
+/* 第一行：独立操作按钮行 */
+.ffe-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.ffe-nav-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ffe-breadcrumb-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ffe-count-text {
+  font-size: 11px;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.ffe-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ffe-icon-btn:hover:not(.is-disabled) {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ffe-icon-btn.is-disabled {
+  opacity: 0.3;
+  cursor: default;
+  pointer-events: none;
+}
+
+.ffe-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* 第二行：仿 Obsidian 原生视图顶部路径栏（无灰底无外框、舒适字号、可横向滑动） */
+.ffe-breadcrumb-trail {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  gap: 2px;
+  padding: 3px 0 4px 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb-bg, rgba(128, 128, 128, 0.35)) transparent;
+}
+
+.ffe-breadcrumb-trail::-webkit-scrollbar {
+  height: 3px;
+}
+
+.ffe-breadcrumb-trail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ffe-breadcrumb-trail::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb-bg, rgba(128, 128, 128, 0.35));
+  border-radius: 999px;
+}
+
+.ffe-breadcrumb-sep {
+  color: var(--text-faint);
+  font-size: 13px;
+  user-select: none;
+  padding: 0 3px;
+  flex-shrink: 0;
+}
+
+.ffe-breadcrumb-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 400;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.ffe-breadcrumb-segment:hover:not(.is-current) {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.ffe-breadcrumb-segment.is-current {
+  color: var(--text-normal);
+  font-weight: 500;
+  cursor: default;
+}
+
+.ffe-home-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ffe-home-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 2. 折叠态下：仅高亮包含当前活动笔记的最深可见文件夹 */
+.nav-folder-title.ffe-active-ancestor-highlight,
+.tree-item-self.ffe-active-ancestor-highlight {
+  color: var(--text-accent) !important;
+  font-weight: 600;
+  background-color: rgba(var(--interactive-accent-rgb, 124, 92, 255), 0.13) !important;
+  border-radius: var(--radius-s, 4px);
+  position: relative;
+}
+
+.nav-folder-title.ffe-active-ancestor-highlight::after,
+.tree-item-self.ffe-active-ancestor-highlight::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--interactive-accent);
+  pointer-events: none;
+}
+
+.nav-folder-title.ffe-active-ancestor-highlight .nav-folder-collapse-indicator,
+.tree-item-self.ffe-active-ancestor-highlight .collapse-icon {
+  color: var(--text-accent);
+}
+
+/* 3. 聚焦模式下的原生文件树精确隐藏与去缩进 */
+.workspace-leaf-content.ffe-focus-active .ffe-item-hidden {
+  display: none !important;
+}
+
+/* 祖先文件夹：隐藏自身标题栏，消除多级缩进和竖向参考线 */
+.workspace-leaf-content.ffe-focus-active .ffe-item-ancestor > .nav-folder-title,
+.workspace-leaf-content.ffe-focus-active .ffe-item-ancestor > .tree-item-self {
+  display: none !important;
+}
+
+.workspace-leaf-content.ffe-focus-active .ffe-item-ancestor > .nav-folder-children,
+.workspace-leaf-content.ffe-focus-active .ffe-item-ancestor > .tree-item-children {
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+  border-left: none !important;
+  border-inline-start: none !important;
+}
+
+/* 聚焦目录自身（当启用 hideFocusedFolderHeader 时，顶格展示其内部条目） */
+.workspace-leaf-content.ffe-focus-active.ffe-hide-focused-header .ffe-item-focused > .nav-folder-title,
+.workspace-leaf-content.ffe-focus-active.ffe-hide-focused-header .ffe-item-focused > .tree-item-self {
+  display: none !important;
+}
+
+.workspace-leaf-content.ffe-focus-active.ffe-hide-focused-header .ffe-item-focused > .nav-folder-children,
+.workspace-leaf-content.ffe-focus-active.ffe-hide-focused-header .ffe-item-focused > .tree-item-children {
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+  border-left: none !important;
+  border-inline-start: none !important;
+}
+
+/* 当用户关闭 hideFocusedFolderHeader 时，高亮当前聚焦目录标题 */
+.workspace-leaf-content.ffe-focus-active:not(.ffe-hide-focused-header) .ffe-item-focused > .nav-folder-title,
+.workspace-leaf-content.ffe-focus-active:not(.ffe-hide-focused-header) .ffe-item-focused > .tree-item-self {
+  font-weight: 600;
+  color: var(--text-accent);
+}

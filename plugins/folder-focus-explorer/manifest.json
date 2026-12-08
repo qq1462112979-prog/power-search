@@ -1,0 +1,9 @@
+{
+  "id": "folder-focus-explorer",
+  "name": "Folder Focus Explorer",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Windows Explorer-style drill-down navigation for Obsidian's native file explorer: double-click folders to focus inside while keeping native expand/collapse and a top breadcrumb path bar.",
+  "author": "Custom (derived from obsidian-folder-focus-mode)",
+  "isDesktopOnly": false
+}

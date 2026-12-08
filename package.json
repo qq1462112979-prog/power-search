@@ -1,0 +1,16 @@
+{
+  "name": "obsidian-power-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Two Obsidian productivity plugins: Folder Focus Explorer & Power Search",
+  "scripts": {
+    "install:all": "npm --prefix plugins/folder-focus-explorer install && npm --prefix plugins/power-search install",
+    "build": "npm run build:explorer && npm run build:search",
+    "build:explorer": "npm --prefix plugins/folder-focus-explorer run build",
+    "build:search": "npm --prefix plugins/power-search run build",
+    "test": "npm run test:explorer && npm run test:search",
+    "test:explorer": "npm --prefix plugins/folder-focus-explorer run test",
+    "test:search": "npm --prefix plugins/power-search run test",
+    "deploy": "node scripts/deploy-to-vault.mjs"
+  }
+}

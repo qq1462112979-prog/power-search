@@ -1,0 +1,9 @@
+{
+  "id": "power-search",
+  "name": "Power Search & Fuzzy Links",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Unified search engine for Obsidian: modal global search with visual filters synced to native syntax ([prop:val], tag:, path:, file:), fuzzy Chinese Pinyin quick switcher with new-tab open, and unified [[ wikilink autocomplete.",
+  "author": "Custom",
+  "isDesktopOnly": false
+}

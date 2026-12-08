@@ -1,0 +1,568 @@
+/* ==========================================================================
+   Power Search & Fuzzy Links - Modal Search, Visual Filters & [[ Suggest
+   ========================================================================== */
+
+.modal.ps-modal-shell {
+  width: min(760px, 92vw);
+  max-width: 760px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-l, 12px);
+}
+
+.modal.ps-modal-shell .modal-close-button {
+  display: none;
+}
+
+.ps-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: 82vh;
+  padding: 0;
+}
+
+/* 1. 顶部模式切换条 */
+.ps-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 6px 14px;
+  background-color: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ps-mode-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border-radius: var(--radius-m, 8px);
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.ps-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-s, 6px);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ps-mode-btn:hover {
+  color: var(--text-normal);
+}
+
+.ps-mode-btn.is-active {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.ps-btn-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ps-btn-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ps-open-mode-pill {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ps-open-mode-pill:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+
+/* 2. 搜索输入框 */
+.ps-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background-color: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ps-input-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ps-input-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.ps-search-input {
+  flex: 1 1 auto;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  font-size: var(--font-ui-medium, 15px);
+  color: var(--text-normal);
+  padding: 2px 0;
+}
+
+.ps-input-clear {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+/* 3. 可视化筛选工具栏与芯片 */
+.ps-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px;
+  background-color: var(--background-primary-alt, var(--background-secondary));
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ps-filter-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ps-filter-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.ps-filter-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-s, 6px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ps-filter-add-btn:hover {
+  border-color: var(--interactive-accent);
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ps-filter-chips.is-empty {
+  display: none;
+}
+
+.ps-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--interactive-accent);
+  background-color: rgba(var(--interactive-accent-rgb, 124, 92, 255), 0.12);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.ps-chip.is-negated {
+  border-color: var(--text-error);
+  background-color: rgba(235, 87, 87, 0.12);
+}
+
+.ps-chip-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ps-chip-neg {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-error);
+}
+
+.ps-chip-kind {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.ps-chip-val {
+  font-weight: 500;
+}
+
+.ps-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ps-chip-remove:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-chip-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ps-chip-clear-all {
+  padding: 2px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.ps-chip-clear-all:hover {
+  color: var(--text-normal);
+}
+
+/* 可视化筛选弹出面板 */
+.ps-filter-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-m, 8px);
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: var(--shadow-s);
+}
+
+.ps-filter-popover.is-hidden {
+  display: none;
+}
+
+.ps-popover-header,
+.ps-popover-prop-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ps-popover-input {
+  flex: 1 1 150px;
+  font-size: 12px;
+  padding: 4px 8px;
+  height: 28px;
+}
+
+.ps-popover-toggle,
+.ps-popover-confirm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: var(--radius-s, 4px);
+  cursor: pointer;
+}
+
+.ps-popover-toggle.is-negated {
+  color: var(--text-error);
+  border-color: var(--text-error);
+}
+
+.ps-popover-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+  gap: 2px;
+}
+
+.ps-popover-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  color: var(--text-normal);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-popover-option:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-popover-option-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ps-popover-section-title {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.ps-popover-pill-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.ps-popover-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ps-popover-pill:hover {
+  border-color: var(--interactive-accent);
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-popover-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 6px 2px;
+}
+
+/* 4. 搜索结果列表 */
+.ps-results {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px;
+  min-height: 220px;
+  max-height: 52vh;
+}
+
+.ps-empty-state {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.ps-result-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-m, 8px);
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.ps-result-item.is-selected {
+  background-color: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border);
+}
+
+.ps-result-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ps-result-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ps-result-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.ps-ext-badge,
+.ps-meta-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background-color: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.ps-result-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ps-result-tags {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.ps-inline-tag {
+  font-size: 11px;
+  color: var(--tag-color, var(--text-accent));
+}
+
+.ps-result-snippet {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.ps-result-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+
+.ps-result-item.is-selected .ps-result-actions,
+.ps-result-item:hover .ps-result-actions {
+  opacity: 1;
+}
+
+.ps-row-action-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ps-row-action-btn:hover {
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.ps-row-action-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* 命中高亮 */
+.ps-highlight {
+  color: var(--text-accent);
+  font-weight: 700;
+  background-color: rgba(var(--interactive-accent-rgb, 124, 92, 255), 0.15);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* 5. 底部状态栏 */
+.ps-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ps-footer-hints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ps-hint-item kbd {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+}
+
+/* 6. [[ 双链补全列表样式 */
+.ps-wikilink-suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ps-wl-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ps-wl-title {
+  font-weight: 500;
+}
+
+.ps-wl-alias,
+.ps-wl-heading-level {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background-color: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.ps-wl-path {
+  font-size: 11px;
+  color: var(--text-muted);
+}
