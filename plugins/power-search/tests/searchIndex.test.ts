@@ -90,4 +90,106 @@ describe("UnifiedSearchIndex integration", () => {
       true
     );
   });
+
+  it("extracts multiple content snippets with accurate frontmatter line offsets and keeps switcher strictly metadata-only", async () => {
+    const app = createMockApp([
+      {
+        path: "Chassis/制动系统说明.md",
+        basename: "制动系统说明",
+        // 3 lines of frontmatter (lines 0,1,2) -> body starts at line 3
+        content: [
+          "---",
+          "type: 概念",
+          "---",
+          "第一段介绍液压原理。",
+          "中间无关行。",
+          "第三段再次讨论液压管路布置。",
+        ].join("\n"),
+        frontmatter: { type: "概念", tags: ["底盘"] },
+        headings: ["液压架构"],
+      },
+    ]);
+
+    const index = new UnifiedSearchIndex(app as never);
+    await index.buildFullIndex();
+
+    // 全局搜索：应命中 2 处正文片段，且真实行号分别为 3 和 5（0-based，已加 Frontmatter 3 行偏移）
+    const globalRes = index.search("液压", { mode: "global", enablePinyin: true });
+    expect(globalRes).toHaveLength(1);
+    expect(globalRes[0].totalContentMatches).toBe(2);
+    expect(globalRes[0].snippets).toHaveLength(2);
+    expect(globalRes[0].snippets[0].line).toBe(3);
+    expect(globalRes[0].snippets[1].line).toBe(5);
+
+    // 快速切换：仅搜文件名/别名/路径，不应被正文/标题/标签关键词污染
+    const switcherRes = index.search("液压", { mode: "switcher", enablePinyin: true });
+    expect(switcherRes).toHaveLength(0);
+  });
+
+  it("ranks high-density BM25 content, .md over attachments, backlinks, ext filter, and natural-number sort", async () => {
+    const longPadding = "无关填充内容。".repeat(300);
+    const app = createMockApp([
+      {
+        path: "Assets/底盘架构.png",
+        basename: "底盘架构",
+        extension: "png",
+        content: "",
+      },
+      {
+        path: "Notes/底盘架构.md",
+        basename: "底盘架构",
+        extension: "md",
+        content: "底盘架构核心文档。",
+      },
+      {
+        path: "Notes/2 转向系统.md",
+        basename: "2 转向系统",
+        extension: "md",
+        content: "液压 液压 液压 液压 液压 核心说明。",
+      },
+      {
+        path: "Notes/10 冗长会议纪要.md",
+        basename: "10 冗长会议纪要",
+        extension: "md",
+        content: `${longPadding}\n顺便提了一句液压。\n${longPadding}`,
+      },
+    ]);
+
+    // 模拟双链入链：Notes/底盘架构.md 被 3 篇笔记引用
+    (app.metadataCache as Record<string, unknown>).resolvedLinks = {
+      "Notes/2 转向系统.md": { "Notes/底盘架构.md": 1 },
+      "Notes/10 冗长会议纪要.md": { "Notes/底盘架构.md": 1 },
+    };
+
+    const index = new UnifiedSearchIndex(app as never);
+    await index.buildFullIndex();
+
+    // 1. 同名 .md 笔记应排在 .png 附件之前
+    const sameName = index.search("底盘架构", { mode: "global" });
+    expect(sameName[0].doc.extension).toBe("md");
+    expect(sameName[1].doc.extension).toBe("png");
+
+    // 2. ext:png 精确过滤文件后缀
+    const pngOnly = index.search("ext:png", { mode: "global" });
+    expect(pngOnly).toHaveLength(1);
+    expect(pngOnly[0].doc.path).toBe("Assets/底盘架构.png");
+
+    // 3. BM25 词频与文档长度归一化：短文高频命中排在万字长文偶发 1 次命中之前
+    const contentRank = index.search("液压", { mode: "global" });
+    expect(contentRank).toHaveLength(2);
+    expect(contentRank[0].doc.basename).toBe("2 转向系统");
+
+    // 4. 自然数字文件名排序：2 转向系统 排在 10 冗长会议纪要 之前
+    const nameSorted = index.search("ext:md", { mode: "global", sortMode: "name-asc" });
+    expect(nameSorted.map((r) => r.doc.basename)).toEqual([
+      "2 转向系统",
+      "10 冗长会议纪要",
+      "底盘架构",
+    ]);
+
+    // 5. FacetCatalog 包含文件后缀统计
+    const catalog = index.getFacetCatalog();
+    expect(catalog.extensions.some((e) => e.ext === "md" && e.count === 3)).toBe(true);
+    expect(catalog.extensions.some((e) => e.ext === "png" && e.count === 1)).toBe(true);
+  });
 });

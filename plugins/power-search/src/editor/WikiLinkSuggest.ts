@@ -185,7 +185,12 @@ export class UnifiedWikiLinkSuggest extends EditorSuggest<WikiSuggestion> {
     }
 
     // 3. 常规 [[ 笔记模糊检索（复用同一个统一检索引擎！）
-    const matches = this.index.searchForWikiLink(raw, enablePinyin, 25);
+    const matches = this.index.searchForWikiLink(
+      raw,
+      enablePinyin,
+      25,
+      this.plugin.settings.recentOpens
+    );
     const results: WikiSuggestion[] = [];
 
     for (const match of matches) {

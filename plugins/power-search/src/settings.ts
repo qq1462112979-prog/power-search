@@ -1,29 +1,48 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
-import { OpenTargetMode } from "./engine/types";
+import { FrecencyEntry } from "./engine/searchIndex";
+import { OpenTargetMode, SearchSortMode } from "./engine/types";
 import type PowerSearchPlugin from "./main";
 
 export interface PowerSearchSettings {
-  /** 快速切换默认回车打开方式 */
+  /** 开启插件时彻底接管 Obsidian 原生全局搜索（含点击 #tag、右键搜索、原生 Ctrl+Shift+F 与 Ribbon 搜索按钮） */
+  overrideNativeSearch: boolean;
+  /** 快速切换默认打开方式（默认与原生一致：当前标签页跳转） */
   switcherOpenMode: OpenTargetMode;
-  /** 全局搜索默认回车打开方式 */
+  /** 全局搜索页面默认打开方式（默认与原生一致：当前标签页跳转，Ctrl+点击/Ctrl+Enter 新标签页） */
   globalSearchOpenMode: OpenTargetMode;
+  /** 在新标签页（空视图）中显示类原生「全局搜索笔记」入口按钮 */
+  showNewTabSearchButton: boolean;
   /** 启用中文全拼与首字母模糊匹配 */
   enablePinyinFuzzy: boolean;
   /** 接管编辑器 [[ 双链补全并复用统一检索引擎 */
   enableWikiLinkFuzzySuggest: boolean;
-  /** 在左侧 Ribbon 工具栏显示弹窗全局搜索快捷按钮 */
+  /** 在左侧 Ribbon 工具栏显示全局搜索快捷按钮（接管原生搜索且原生搜索插件已启用时自动复用原生图标避免重复） */
   showRibbonIcon: boolean;
   /** 单次展示最大结果条数 */
   maxResults: number;
+  /** 全局搜索页面默认排序方式 */
+  globalSearchSortMode: SearchSortMode;
+  /** 保留的最大搜索历史条数 */
+  maxHistoryItems: number;
+  /** 持久化的全局搜索历史（按最近优先排序） */
+  searchHistory: string[];
+  /** 近期打开文件频次记录（用于快速切换与检索 Frecency 热度加权，最多保留 200 条） */
+  recentOpens: Record<string, FrecencyEntry>;
 }
 
 export const DEFAULT_SETTINGS: PowerSearchSettings = {
-  switcherOpenMode: "new-tab",
-  globalSearchOpenMode: "new-tab",
+  overrideNativeSearch: true,
+  switcherOpenMode: "current",
+  globalSearchOpenMode: "current",
+  globalSearchSortMode: "relevance",
+  showNewTabSearchButton: true,
   enablePinyinFuzzy: true,
   enableWikiLinkFuzzySuggest: true,
   showRibbonIcon: true,
   maxResults: 60,
+  maxHistoryItems: 20,
+  searchHistory: [],
+  recentOpens: {},
 };
 
 export class PowerSearchSettingTab extends PluginSettingTab {
@@ -42,16 +61,28 @@ export class PowerSearchSettingTab extends PluginSettingTab {
 
     containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "建议在「设置 → 快捷键」中将「打开居中全局搜索弹窗」绑定为 Ctrl+Shift+F，将「打开模糊快速切换弹窗」绑定为 Ctrl+O，即可完全替代原生搜索与快速切换。",
+      text: "开启「接管原生全局搜索」后，点击笔记内 #标签、标签面板、文件夹右键搜索与原生 Ctrl+Shift+F 都会自动进入独立宽屏搜索页。建议同时在「设置 → 快捷键」中将「打开模糊快速切换弹窗」绑定为 Ctrl+O。",
     });
 
     new Setting(containerEl)
+      .setName("接管 Obsidian 原生全局搜索")
+      .setDesc("彻底替代原生侧栏搜索：点击 #标签、标签面板、右键「在所有文件中搜索」、文件夹搜索及原生搜索快捷键全部由本插件接管（停用插件自动恢复原生）。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.overrideNativeSearch)
+          .onChange(async (value) => {
+            this.plugin.settings.overrideNativeSearch = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("快速切换默认打开方式")
-      .setDesc("在快速切换模式下按下 Enter 时默认如何打开目标笔记（Ctrl+Enter 可临时反转）。")
+      .setDesc("与原生习惯保持一致，默认在当前标签页跳转（Ctrl+点击 / Ctrl+Enter 临时反转）。")
       .addDropdown((dropdown) =>
         dropdown
-          .addOption("new-tab", "新标签页打开（推荐）")
-          .addOption("current", "当前标签页打开")
+          .addOption("current", "当前标签页打开（默认，类原生）")
+          .addOption("new-tab", "新标签页打开")
           .addOption("split-right", "右侧分屏打开")
           .setValue(this.plugin.settings.switcherOpenMode)
           .onChange(async (value) => {
@@ -61,16 +92,28 @@ export class PowerSearchSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("全局搜索默认打开方式")
-      .setDesc("在全局搜索模式下按下 Enter 时默认如何打开目标笔记。")
+      .setName("全局搜索页默认打开方式")
+      .setDesc("在独立全局搜索页点击结果或按 Enter 时的默认跳转方式（当前页跳转后可用后退键返回原搜索状态）。")
       .addDropdown((dropdown) =>
         dropdown
-          .addOption("new-tab", "新标签页打开（推荐）")
-          .addOption("current", "当前标签页打开")
+          .addOption("current", "当前标签页打开（默认，类原生）")
+          .addOption("new-tab", "新标签页打开")
           .addOption("split-right", "右侧分屏打开")
           .setValue(this.plugin.settings.globalSearchOpenMode)
           .onChange(async (value) => {
             this.plugin.settings.globalSearchOpenMode = value as OpenTargetMode;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("在新标签页显示「全局搜索笔记」入口")
+      .setDesc("在新标签页原生操作列表中添加类原生按钮，点击后平滑展开切换为独立搜索页。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.showNewTabSearchButton)
+          .onChange(async (value) => {
+            this.plugin.settings.showNewTabSearchButton = value;
             await this.plugin.saveSettings();
           })
       );
@@ -99,7 +142,7 @@ export class PowerSearchSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("最大返回结果条数")
-      .setDesc("控制弹窗单次渲染的最多结果条数（默认 60）。")
+      .setDesc("控制单次检索最多展示的笔记数量（默认 60）。")
       .addSlider((slider) =>
         slider
           .setLimits(20, 150, 10)
@@ -109,6 +152,16 @@ export class PowerSearchSettingTab extends PluginSettingTab {
             this.plugin.settings.maxResults = value;
             await this.plugin.saveSettings();
           })
+      );
+
+    new Setting(containerEl)
+      .setName("清空搜索历史")
+      .setDesc(`当前已记录 ${this.plugin.settings.searchHistory.length} 条搜索历史。`)
+      .addButton((btn) =>
+        btn.setButtonText("清空历史").onClick(async () => {
+          await this.plugin.clearSearchHistory();
+          this.display();
+        })
       );
 
     new Setting(containerEl)

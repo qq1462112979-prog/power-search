@@ -92,4 +92,15 @@ describe("queryParser", () => {
     expect(formatFilterToken({ kind: "tag", value: "#插件", negated: true })).toBe("-tag:#插件");
     expect(formatFilterToken({ kind: "property", key: "done", value: "" })).toBe("[done]");
   });
+
+  it("parses Obsidian native emitted queries with quoted property keys and paths", () => {
+    const parsed = parseSearchQuery('["type":"概念"] path:"20 总布置实务" tag:#底盘 ext:.PDF -ext:png');
+    expect(parsed.chips).toHaveLength(5);
+    expect(parsed.chips[0]).toMatchObject({ kind: "property", key: "type", value: "概念" });
+    expect(parsed.chips[1]).toMatchObject({ kind: "path", value: "20 总布置实务" });
+    expect(parsed.chips[2]).toMatchObject({ kind: "tag", value: "底盘" });
+    expect(parsed.chips[3]).toMatchObject({ kind: "ext", value: "pdf", negated: false });
+    expect(parsed.chips[4]).toMatchObject({ kind: "ext", value: "png", negated: true });
+    expect(formatFilterToken({ kind: "ext", value: ".PDF" })).toBe("ext:pdf");
+  });
 });

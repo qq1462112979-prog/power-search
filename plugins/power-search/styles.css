@@ -1,183 +1,380 @@
 /* ==========================================================================
-   Power Search & Fuzzy Links - Modal Search, Visual Filters & [[ Suggest
+   Power Search & Fuzzy Links
+   Minimal Flat Obsidian-Native Styles:
+   1. Top-Anchored Quick Switcher Modal (zero vertical jump)
+   2. Standalone Full-Page Global Search View
+   3. Native New-Tab Search Entry Transition
+   4. Unified [[ WikiLink Suggest
    ========================================================================== */
 
-.modal.ps-modal-shell {
-  width: min(760px, 92vw);
-  max-width: 760px;
-  padding: 0;
-  overflow: hidden;
-  border-radius: var(--radius-l, 12px);
+/* --------------------------------------------------------------------------
+   Shared Primitives
+   -------------------------------------------------------------------------- */
+.ps-match-hl {
+  background-color: color-mix(in srgb, var(--text-accent) 18%, transparent);
+  color: var(--text-normal);
+  font-weight: 600;
+  border-radius: 2px;
+  padding: 0 1px;
 }
 
-.modal.ps-modal-shell .modal-close-button {
+.ps-input-clear-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ps-input-clear-icon:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-input-clear-icon.is-hidden {
   display: none;
 }
 
-.ps-modal-content {
+.ps-input-clear-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* --------------------------------------------------------------------------
+   1. Quick Switcher Modal (Obsidian Native .prompt style, Top-Anchored)
+   -------------------------------------------------------------------------- */
+.modal-container.ps-switcher-container {
+  align-items: flex-start !important;
+  justify-content: center;
+  padding-top: 12vh;
+}
+
+.modal.ps-switcher-modal {
+  width: min(640px, 90vw);
+  max-width: 640px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  border-radius: var(--radius-l, 10px);
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: var(--shadow-l);
+}
+
+.modal.ps-switcher-modal .modal-close-button {
+  display: none !important;
+}
+
+.ps-switcher-content {
   display: flex;
   flex-direction: column;
-  max-height: 82vh;
   padding: 0;
+  margin: 0;
 }
 
-/* 1. 顶部模式切换条 */
-.ps-top-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px 6px 14px;
-  background-color: var(--background-secondary);
-  border-bottom: 1px solid var(--background-modifier-border);
-}
-
-.ps-mode-switch {
-  display: inline-flex;
-  gap: 4px;
-  padding: 2px;
-  border-radius: var(--radius-m, 8px);
-  background-color: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-}
-
-.ps-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: none;
-  border-radius: var(--radius-s, 6px);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller, 12px);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.ps-mode-btn:hover {
-  color: var(--text-normal);
-}
-
-.ps-mode-btn.is-active {
-  background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
-}
-
-.ps-btn-icon {
-  display: inline-flex;
-  align-items: center;
-}
-
-.ps-btn-icon svg {
-  width: 13px;
-  height: 13px;
-}
-
-.ps-open-mode-pill {
-  font-size: 11px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background-color: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-}
-
-.ps-open-mode-pill:hover {
-  border-color: var(--interactive-accent);
-  color: var(--text-normal);
-}
-
-/* 2. 搜索输入框 */
-.ps-input-wrap {
+.ps-switcher-input-row {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background-color: var(--background-primary);
   border-bottom: 1px solid var(--background-modifier-border);
-}
-
-.ps-input-icon {
-  display: inline-flex;
-  color: var(--text-muted);
   flex-shrink: 0;
 }
 
-.ps-input-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
-.ps-search-input {
+.ps-switcher-input {
   flex: 1 1 auto;
+  width: 100%;
   border: none !important;
   outline: none !important;
   box-shadow: none !important;
   background: transparent !important;
+  padding: 2px 0 !important;
+  height: auto !important;
   font-size: var(--font-ui-medium, 15px);
   color: var(--text-normal);
-  padding: 2px 0;
 }
 
-.ps-input-clear {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
+.ps-switcher-results {
+  max-height: min(56vh, 460px);
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.ps-switcher-empty {
+  padding: 26px 12px;
+  text-align: center;
+  font-size: var(--font-ui-small, 13px);
+  color: var(--text-faint);
+}
+
+.ps-switcher-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-s, 5px);
   cursor: pointer;
 }
 
-/* 3. 可视化筛选工具栏与芯片 */
-.ps-filter-bar {
+.ps-switcher-item.is-selected {
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-switcher-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ps-switcher-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ps-switcher-title {
+  font-size: var(--font-ui-medium, 14px);
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-switcher-alias {
+  font-size: var(--font-ui-smaller, 12px);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-switcher-path {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-switcher-create-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-accent);
+  flex-shrink: 0;
+}
+
+.ps-switcher-create-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ps-switcher-badge {
+  font-size: 11px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.ps-switcher-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--background-modifier-border);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.ps-switcher-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ps-switcher-hint-key {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* --------------------------------------------------------------------------
+   2. Standalone Full-Page Global Search View
+   -------------------------------------------------------------------------- */
+@keyframes ps-page-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ps-search-page {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 14px;
-  background-color: var(--background-primary-alt, var(--background-secondary));
+  height: 100%;
+  padding: 0 !important;
+  overflow: hidden;
+  background-color: var(--background-primary);
+}
+
+.ps-search-page.ps-page-enter {
+  animation: ps-page-fade-up 150ms ease-out;
+}
+
+.ps-page-container {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+}
+
+/* 顶部固定吸顶区：搜索输入栏位于最顶行，绝对不随下方内容跳动 */
+.ps-page-header {
+  flex-shrink: 0;
+  padding: 20px 28px 10px 28px;
   border-bottom: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+}
+
+.ps-page-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: var(--radius-m, 6px);
+  background-color: var(--background-primary-alt, var(--background-secondary));
+  border: 1px solid var(--background-modifier-border);
+  transition: border-color 120ms ease;
+}
+
+.ps-page-input-row:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.ps-page-input-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.ps-page-input-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ps-page-input {
+  flex: 1 1 auto;
+  width: 100%;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 2px 0 !important;
+  height: auto !important;
+  font-size: var(--font-ui-medium, 15px);
+  color: var(--text-normal);
+}
+
+.ps-page-count {
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   2.1 Ultra-Flat Visual Filter Bar (No Native <button> Boxes)
+   -------------------------------------------------------------------------- */
+.ps-filter-bar {
+  position: relative;
+  margin-top: 8px;
 }
 
 .ps-filter-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 2px;
 }
 
-.ps-filter-label {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-right: 2px;
-}
-
-.ps-filter-add-btn {
+.ps-filter-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   padding: 3px 8px;
-  border-radius: var(--radius-s, 6px);
-  border: 1px solid var(--background-modifier-border);
-  background-color: var(--background-primary);
-  color: var(--text-normal);
+  border-radius: var(--radius-s, 5px);
   font-size: 12px;
+  color: var(--text-muted);
   cursor: pointer;
+  user-select: none;
+  transition: background-color 100ms ease, color 100ms ease;
 }
 
-.ps-filter-add-btn:hover {
-  border-color: var(--interactive-accent);
+.ps-filter-trigger:hover {
   background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
+.ps-filter-trigger.is-active {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-accent);
+}
+
+.ps-filter-trigger-right {
+  margin-left: auto;
+}
+
+.ps-filter-right-group {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ps-popover-option.is-selected {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-accent);
+  font-weight: 500;
+}
+
+.ps-sort-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-accent);
+  flex-shrink: 0;
+}
+
+.ps-sort-check svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ps-trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.78;
+}
+
+.ps-trigger-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 激活的筛选芯片：轻质扁平微边框，绝无嵌套灰块 */
 .ps-filter-chips {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  margin-top: 8px;
 }
 
 .ps-filter-chips.is-empty {
@@ -187,16 +384,16 @@
 .ps-chip {
   display: inline-flex;
   align-items: center;
-  border-radius: 999px;
-  border: 1px solid var(--interactive-accent);
-  background-color: rgba(var(--interactive-accent-rgb, 124, 92, 255), 0.12);
-  overflow: hidden;
+  border-radius: var(--radius-s, 5px);
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
   font-size: 12px;
+  line-height: 1.4;
+  overflow: hidden;
 }
 
 .ps-chip.is-negated {
-  border-color: var(--text-error);
-  background-color: rgba(235, 87, 87, 0.12);
+  border-color: color-mix(in srgb, var(--text-error) 45%, var(--background-modifier-border));
 }
 
 .ps-chip-body {
@@ -204,25 +401,26 @@
   align-items: center;
   gap: 4px;
   padding: 2px 6px 2px 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-normal);
-  font-size: 12px;
   cursor: pointer;
+  user-select: none;
+}
+
+.ps-chip-body:hover {
+  background-color: var(--background-modifier-hover);
 }
 
 .ps-chip-neg {
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 11px;
   color: var(--text-error);
+  font-weight: 600;
 }
 
 .ps-chip-kind {
-  font-size: 10px;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .ps-chip-val {
+  color: var(--text-normal);
   font-weight: 500;
 }
 
@@ -230,12 +428,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
+  padding: 2px 5px;
+  color: var(--text-faint);
   cursor: pointer;
 }
 
@@ -245,29 +439,31 @@
 }
 
 .ps-chip-remove svg {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
 }
 
 .ps-chip-clear-all {
   padding: 2px 6px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 11px;
+  border-radius: var(--radius-s, 4px);
+  font-size: 12px;
+  color: var(--text-faint);
   cursor: pointer;
-  text-decoration: underline;
+  user-select: none;
 }
 
 .ps-chip-clear-all:hover {
   color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
 }
 
-/* 可视化筛选弹出面板 */
+/* 浮动下拉筛选面板（absolute 定位，绝不推动结果区或输入框） */
 .ps-filter-popover {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  position: absolute;
+  top: 30px;
+  left: 0;
+  z-index: 40;
+  width: min(500px, 100%);
   padding: 10px;
   border-radius: var(--radius-m, 8px);
   background-color: var(--background-primary);
@@ -279,54 +475,109 @@
   display: none;
 }
 
+.ps-filter-popover.is-align-right {
+  left: auto;
+  right: 0;
+  width: min(380px, 100%);
+}
+
+.ps-popover-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.ps-popover-history-head .ps-popover-section-title {
+  margin-bottom: 0;
+}
+
+.ps-popover-history-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .ps-popover-header,
 .ps-popover-prop-form {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
 }
 
 .ps-popover-input {
-  flex: 1 1 150px;
-  font-size: 12px;
-  padding: 4px 8px;
-  height: 28px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  padding: 5px 8px !important;
+  height: auto !important;
+  border-radius: var(--radius-s, 5px);
+  border: 1px solid var(--background-modifier-border) !important;
+  background-color: var(--background-primary-alt, var(--background-secondary)) !important;
+  box-shadow: none !important;
 }
 
-.ps-popover-toggle,
-.ps-popover-confirm {
-  height: 28px;
-  padding: 0 10px;
+.ps-popover-input:focus {
+  border-color: var(--interactive-accent) !important;
+}
+
+.ps-popover-toggle {
+  padding: 4px 8px;
+  border-radius: var(--radius-s, 5px);
+  border: 1px solid var(--background-modifier-border);
   font-size: 12px;
-  border-radius: var(--radius-s, 4px);
+  color: var(--text-muted);
   cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ps-popover-toggle:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
 .ps-popover-toggle.is-negated {
   color: var(--text-error);
-  border-color: var(--text-error);
+  border-color: color-mix(in srgb, var(--text-error) 50%, var(--background-modifier-border));
+}
+
+.ps-popover-confirm {
+  padding: 4px 10px;
+  border-radius: var(--radius-s, 5px);
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ps-popover-confirm:hover {
+  opacity: 0.9;
 }
 
 .ps-popover-list {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  max-height: 180px;
-  overflow-y: auto;
-  gap: 2px;
+  gap: 1px;
 }
 
 .ps-popover-option {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 5px 8px;
-  border: none;
   border-radius: var(--radius-s, 4px);
-  background: transparent;
+  font-size: 13px;
   color: var(--text-normal);
-  font-size: 12px;
-  text-align: left;
   cursor: pointer;
 }
 
@@ -334,14 +585,25 @@
   background-color: var(--background-modifier-hover);
 }
 
+.ps-popover-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ps-popover-option-badge {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.ps-popover-prop-suggestions {
+  margin-top: 8px;
 }
 
 .ps-popover-section-title {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-faint);
   margin-bottom: 6px;
 }
 
@@ -349,220 +611,408 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  max-height: 140px;
+  max-height: 150px;
   overflow-y: auto;
 }
 
 .ps-popover-pill {
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-s, 4px);
   border: 1px solid var(--background-modifier-border);
   background-color: var(--background-secondary);
-  color: var(--text-normal);
+  color: var(--text-muted);
   font-size: 12px;
   cursor: pointer;
+  user-select: none;
 }
 
 .ps-popover-pill:hover {
-  border-color: var(--interactive-accent);
   background-color: var(--background-modifier-hover);
-}
-
-.ps-popover-empty {
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 6px 2px;
-}
-
-/* 4. 搜索结果列表 */
-.ps-results {
-  flex: 1 1 auto;
-  overflow-y: auto;
-  padding: 6px;
-  min-height: 220px;
-  max-height: 52vh;
-}
-
-.ps-empty-state {
-  padding: 36px 16px;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.ps-result-item {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-m, 8px);
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-
-.ps-result-item.is-selected {
-  background-color: var(--background-modifier-hover);
-  border-color: var(--background-modifier-border);
-}
-
-.ps-result-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ps-result-title-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ps-result-title {
-  font-size: 14px;
-  font-weight: 600;
   color: var(--text-normal);
 }
 
-.ps-ext-badge,
-.ps-meta-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background-color: var(--background-secondary);
-  color: var(--text-muted);
+.ps-popover-empty {
+  padding: 12px 6px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
-.ps-result-meta {
+/* --------------------------------------------------------------------------
+   2.2 Scrollable Single-Column Search Results (Grouped by File)
+   -------------------------------------------------------------------------- */
+.ps-page-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 28px 40px 28px;
+}
+
+.ps-page-empty {
+  padding: 56px 12px;
+  text-align: center;
+}
+
+.ps-page-empty.is-compact {
+  padding: 24px 12px 12px 12px;
+}
+
+/* 搜索历史区（空输入时展示在主体正中，极简扁平） */
+.ps-history-section {
+  padding: 6px 0 12px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ps-history-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 0 8px 6px 8px;
+}
+
+.ps-history-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.ps-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ps-history-row {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s, 5px);
+  cursor: pointer;
+}
+
+.ps-history-row:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-history-row-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.ps-history-row-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ps-history-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-history-del-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--text-faint);
+  opacity: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity 100ms ease;
+}
+
+.ps-history-row:hover .ps-history-del-icon,
+.ps-popover-option:hover .ps-history-del-icon {
+  opacity: 0.75;
+}
+
+.ps-history-del-icon:hover {
+  opacity: 1 !important;
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-history-del-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ps-page-empty-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.ps-page-empty-tips {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ps-page-tip-line {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.ps-file-group {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ps-file-group:last-child {
+  border-bottom: none;
+}
+
+.ps-file-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-s, 5px);
+  cursor: pointer;
+}
+
+.ps-file-group.is-selected > .ps-file-header,
+.ps-file-header:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-file-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.ps-file-chevron:hover {
+  color: var(--text-normal);
+}
+
+.ps-file-chevron svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ps-file-chevron-spacer {
+  width: 18px;
+  flex-shrink: 0;
+}
+
+.ps-file-title-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.ps-file-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ps-file-alias {
   font-size: 12px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
 }
 
-.ps-result-tags {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.ps-inline-tag {
+.ps-file-ext-badge {
   font-size: 11px;
-  color: var(--tag-color, var(--text-accent));
+  color: var(--text-faint);
+  padding: 0 4px;
+  border-radius: 3px;
+  background-color: var(--background-secondary);
+  flex-shrink: 0;
 }
 
-.ps-result-snippet {
-  margin-top: 2px;
+.ps-file-match-count {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background-color: var(--background-secondary);
+  padding: 0 5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ps-file-header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 1 42%;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.ps-file-folder {
   font-size: 12px;
-  line-height: 1.45;
+  color: var(--text-faint);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ps-hover-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.ps-file-header:hover .ps-hover-action,
+.ps-file-group.is-selected > .ps-file-header .ps-hover-action {
+  opacity: 0.8;
+}
+
+.ps-hover-action:hover {
+  opacity: 1 !important;
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-hover-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ps-file-submeta {
+  padding: 2px 8px 2px 32px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 多处正文命中上下文片段 */
+.ps-file-snippets {
+  margin-top: 2px;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ps-snippet-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s, 4px);
+  cursor: pointer;
+}
+
+.ps-snippet-row:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ps-snippet-line {
+  min-width: 28px;
+  text-align: right;
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.ps-snippet-text {
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--text-muted);
   word-break: break-word;
 }
 
-.ps-result-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  opacity: 0.55;
+.ps-snippet-row:hover .ps-snippet-text {
+  color: var(--text-normal);
 }
 
-.ps-result-item.is-selected .ps-result-actions,
-.ps-result-item:hover .ps-result-actions {
-  opacity: 1;
-}
-
-.ps-row-action-btn {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-s, 4px);
-  background: transparent;
-  color: var(--text-muted);
+.ps-snippet-more {
+  padding: 3px 8px 3px 46px;
+  font-size: 12px;
+  color: var(--text-faint);
   cursor: pointer;
+  user-select: none;
 }
 
-.ps-row-action-btn:hover {
-  background-color: var(--background-primary);
-  color: var(--text-normal);
-}
-
-.ps-row-action-btn svg {
-  width: 15px;
-  height: 15px;
-}
-
-/* 命中高亮 */
-.ps-highlight {
+.ps-snippet-more:hover {
   color: var(--text-accent);
-  font-weight: 700;
-  background-color: rgba(var(--interactive-accent-rgb, 124, 92, 255), 0.15);
-  border-radius: 2px;
-  padding: 0 1px;
 }
 
-/* 5. 底部状态栏 */
-.ps-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px 14px;
-  border-top: 1px solid var(--background-modifier-border);
-  background-color: var(--background-secondary);
-  font-size: 11px;
-  color: var(--text-muted);
+/* --------------------------------------------------------------------------
+   3. New Tab Native Search Action Smooth Transition
+   -------------------------------------------------------------------------- */
+.empty-state-container.ps-empty-expanding {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.99);
+  transition: opacity 110ms ease-out, transform 110ms ease-out;
 }
 
-.ps-footer-hints {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.ps-hint-item kbd {
-  font-size: 10px;
-  padding: 1px 4px;
-  border-radius: 3px;
-  border: 1px solid var(--background-modifier-border);
-  background-color: var(--background-primary);
-  color: var(--text-normal);
-}
-
-/* 6. [[ 双链补全列表样式 */
-.ps-wikilink-suggestion {
+/* --------------------------------------------------------------------------
+   4. Unified [[ WikiLink Fuzzy Suggest
+   -------------------------------------------------------------------------- */
+.ps-wikilink-row {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 2px 0;
 }
 
-.ps-wl-title-row {
+.ps-wikilink-title-line {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.ps-wl-title {
+.ps-wikilink-title {
   font-weight: 500;
+  color: var(--text-normal);
 }
 
-.ps-wl-alias,
-.ps-wl-heading-level {
-  font-size: 11px;
+.ps-wikilink-badge {
+  font-size: 10px;
   padding: 0 5px;
-  border-radius: 4px;
-  background-color: var(--background-secondary);
+  border-radius: 3px;
   color: var(--text-muted);
+  background-color: var(--background-secondary);
 }
 
-.ps-wl-path {
+.ps-wikilink-meta {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

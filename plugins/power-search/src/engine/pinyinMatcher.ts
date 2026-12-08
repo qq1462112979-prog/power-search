@@ -321,3 +321,83 @@ export function findContentSnippet(
     line,
   };
 }
+
+/**
+ * 按行提取文件内多处正文命中上下文片段（供独立全局搜索页按文件分组展示）
+ */
+export function findContentSnippets(
+  content: string,
+  terms: string[],
+  lineOffset = 0,
+  maxSnippets = 25
+): { snippets: { snippet: string; ranges: MatchRange[]; line: number }[]; totalMatches: number } {
+  if (!content || terms.length === 0) {
+    return { snippets: [], totalMatches: 0 };
+  }
+
+  const lowerTerms = Array.from(
+    new Set(terms.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))
+  );
+  if (lowerTerms.length === 0) {
+    return { snippets: [], totalMatches: 0 };
+  }
+
+  const lines = content.split(/\r?\n/);
+  const snippets: { snippet: string; ranges: MatchRange[]; line: number }[] = [];
+  let totalMatches = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (!rawLine) continue;
+    const lineLower = rawLine.toLowerCase();
+
+    let firstHit = -1;
+    let firstTermLen = 0;
+    for (const q of lowerTerms) {
+      const idx = lineLower.indexOf(q);
+      if (idx !== -1 && (firstHit === -1 || idx < firstHit)) {
+        firstHit = idx;
+        firstTermLen = q.length;
+      }
+    }
+
+    if (firstHit === -1) continue;
+    totalMatches++;
+
+    if (snippets.length >= maxSnippets) continue;
+
+    // 超长行截取命中的局部上下文，普通行保留完整文本（去掉首尾空白）
+    let sliceStart = 0;
+    let sliceEnd = rawLine.length;
+    const maxLen = 180;
+    if (rawLine.length > maxLen) {
+      sliceStart = Math.max(0, firstHit - 48);
+      sliceEnd = Math.min(rawLine.length, firstHit + firstTermLen + 110);
+    }
+
+    const prefix = sliceStart > 0 ? "…" : "";
+    const suffix = sliceEnd < rawLine.length ? "…" : "";
+    const core = rawLine.slice(sliceStart, sliceEnd).trim();
+    const snippet = `${prefix}${core}${suffix}`;
+    const snippetLower = snippet.toLowerCase();
+
+    const ranges: MatchRange[] = [];
+    for (const q of lowerTerms) {
+      let pos = 0;
+      while (pos < snippetLower.length) {
+        const idx = snippetLower.indexOf(q, pos);
+        if (idx === -1) break;
+        ranges.push([idx, idx + q.length]);
+        pos = idx + q.length;
+      }
+    }
+
+    snippets.push({
+      snippet,
+      ranges: mergeRanges(ranges),
+      line: i + lineOffset,
+    });
+  }
+
+  return { snippets, totalMatches };
+}

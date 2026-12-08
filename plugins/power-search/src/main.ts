@@ -1,36 +1,97 @@
-import { EditorSuggest, Notice, Plugin, TAbstractFile, TFile } from "obsidian";
+import { EditorSuggest, Notice, Plugin, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
 import { UnifiedWikiLinkSuggest } from "./editor/WikiLinkSuggest";
 import { UnifiedSearchIndex } from "./engine/searchIndex";
+import { NativeSearchOverrideManager } from "./nativeSearchOverride";
 import { DEFAULT_SETTINGS, PowerSearchSettings, PowerSearchSettingTab } from "./settings";
-import { PowerSearchModal } from "./ui/PowerSearchModal";
+import { GLOBAL_SEARCH_VIEW_TYPE, GlobalSearchView } from "./ui/GlobalSearchView";
+import { NewTabSearchButtonManager } from "./ui/NewTabSearchButton";
+import { QuickSwitcherModal } from "./ui/QuickSwitcherModal";
 
 export default class PowerSearchPlugin extends Plugin {
   settings: PowerSearchSettings = DEFAULT_SETTINGS;
   searchIndex!: UnifiedSearchIndex;
   private wikiSuggest!: UnifiedWikiLinkSuggest;
+  private newTabBtnManager!: NewTabSearchButtonManager;
+  private nativeOverride!: NativeSearchOverrideManager;
   private updateDebounceMap = new Map<string, number>();
+  private frecencySaveTimer: number | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
 
     this.searchIndex = new UnifiedSearchIndex(this.app);
     this.wikiSuggest = new UnifiedWikiLinkSuggest(this.app, this, this.searchIndex);
+    this.newTabBtnManager = new NewTabSearchButtonManager(
+      this.app,
+      () => this.settings.showNewTabSearchButton,
+      () => this.settings.overrideNativeSearch
+    );
+    this.nativeOverride = new NativeSearchOverrideManager(
+      this.app,
+      (query) => {
+        void this.openGlobalSearchPage(query);
+      },
+      () => this.getActiveSelection()
+    );
+
+    // 注册独立宽屏「全局搜索」标签页视图
+    this.registerView(
+      GLOBAL_SEARCH_VIEW_TYPE,
+      (leaf: WorkspaceLeaf) => new GlobalSearchView(leaf, this, this.searchIndex)
+    );
 
     // 将 [[ 模糊补全挂载到最高优先级（优先于原生 [[ 补全触发）
     this.registerPriorityEditorSuggest(this.wikiSuggest);
 
     this.addSettingTab(new PowerSearchSettingTab(this.app, this));
 
-    if (this.settings.showRibbonIcon) {
-      this.addRibbonIcon("search", "Power Search：打开居中全局搜索弹窗", () => {
-        this.openGlobalSearch();
+    // 若已接管原生搜索且核心 global-search 已启用，原生 Ribbon 放大镜已自动指向本插件，避免重复图标
+    if (
+      this.settings.showRibbonIcon &&
+      !(this.settings.overrideNativeSearch && this.nativeOverride.isCoreGlobalSearchEnabled())
+    ) {
+      this.addRibbonIcon("search", "Power Search：打开全局搜索页面", () => {
+        void this.openGlobalSearchPage();
       });
     }
 
-    // 布局就绪后异步构建统一索引，不阻塞 Obsidian 启动速度
+    // 立即尝试接管原生搜索，并在布局就绪后再次同步确保覆盖异步加载的核心插件
+    this.nativeOverride.sync(this.settings.overrideNativeSearch);
+
     this.app.workspace.onLayoutReady(() => {
       void this.searchIndex.buildFullIndex();
+      this.nativeOverride.sync(this.settings.overrideNativeSearch);
+      this.newTabBtnManager.refreshAll();
     });
+
+    // 监听新标签页打开 / 切换，动态注入类原生搜索按钮并维持原生搜索接管
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.nativeOverride.sync(this.settings.overrideNativeSearch);
+        this.newTabBtnManager.refreshAll();
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.newTabBtnManager.refreshAll();
+      })
+    );
+
+    // 被动记录文件打开频次与最近访问时间（支撑快速切换与检索的 Frecency 热度排序）
+    this.registerEvent(
+      this.app.workspace.on("file-open", (file: TFile | null) => {
+        if (file instanceof TFile) {
+          this.recordFileOpen(file.path);
+        }
+      })
+    );
+
+    // 元数据双链解析完成后刷新全库入链计数（Backlinks 权重）
+    this.registerEvent(
+      this.app.metadataCache.on("resolved", () => {
+        this.searchIndex.refreshBacklinkCounts();
+      })
+    );
 
     // 增量同步 Vault 与 Metadata 变更
     this.registerEvent(
@@ -58,12 +119,21 @@ export default class PowerSearchPlugin extends Plugin {
     this.registerEvent(
       this.app.vault.on("delete", (file: TAbstractFile) => {
         this.searchIndex.removeFile(file.path);
+        if (this.settings.recentOpens[file.path]) {
+          delete this.settings.recentOpens[file.path];
+          this.scheduleFrecencySave();
+        }
       })
     );
 
     this.registerEvent(
       this.app.vault.on("rename", (file: TAbstractFile, oldPath: string) => {
         void this.searchIndex.renameFile(file, oldPath);
+        if (this.settings.recentOpens[oldPath]) {
+          this.settings.recentOpens[file.path] = this.settings.recentOpens[oldPath];
+          delete this.settings.recentOpens[oldPath];
+          this.scheduleFrecencySave();
+        }
       })
     );
 
@@ -75,22 +145,168 @@ export default class PowerSearchPlugin extends Plugin {
       window.clearTimeout(timer);
     }
     this.updateDebounceMap.clear();
+    if (this.frecencySaveTimer !== null) {
+      window.clearTimeout(this.frecencySaveTimer);
+      this.frecencySaveTimer = null;
+    }
+    this.nativeOverride?.uninstall();
+    this.newTabBtnManager?.cleanup();
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const raw = (await this.loadData()) as Partial<PowerSearchSettings> | null;
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, raw);
+    if (!Array.isArray(this.settings.searchHistory)) {
+      this.settings.searchHistory = [];
+    }
+    if (!this.settings.recentOpens || typeof this.settings.recentOpens !== "object") {
+      this.settings.recentOpens = {};
+    }
   }
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+    this.nativeOverride?.sync(this.settings.overrideNativeSearch);
+    this.newTabBtnManager?.refreshAll();
   }
 
-  openGlobalSearch(initialQuery = ""): void {
-    new PowerSearchModal(this.app, this, this.searchIndex, "global", initialQuery).open();
+  async saveSettingsQuiet(): Promise<void> {
+    await this.saveData(this.settings);
   }
 
+  private recordFileOpen(filePath: string): void {
+    const now = Date.now();
+    const prev = this.settings.recentOpens[filePath];
+    // 10 秒内重复触发同一文件的 file-open 不重复累加次数
+    if (prev && now - prev.lastOpened < 10_000) {
+      prev.lastOpened = now;
+    } else {
+      this.settings.recentOpens[filePath] = {
+        count: (prev?.count ?? 0) + 1,
+        lastOpened: now,
+      };
+    }
+
+    // 限制持久化体积：只保留最近打开的 200 条记录
+    const keys = Object.keys(this.settings.recentOpens);
+    if (keys.length > 220) {
+      keys
+        .sort(
+          (a, b) =>
+            (this.settings.recentOpens[b]?.lastOpened ?? 0) -
+            (this.settings.recentOpens[a]?.lastOpened ?? 0)
+        )
+        .slice(200)
+        .forEach((k) => {
+          delete this.settings.recentOpens[k];
+        });
+    }
+
+    this.scheduleFrecencySave();
+  }
+
+  private scheduleFrecencySave(): void {
+    if (this.frecencySaveTimer !== null) {
+      window.clearTimeout(this.frecencySaveTimer);
+    }
+    this.frecencySaveTimer = window.setTimeout(() => {
+      this.frecencySaveTimer = null;
+      void this.saveData(this.settings);
+    }, 1500);
+  }
+
+  async recordSearchHistory(rawQuery: string): Promise<void> {
+    const q = rawQuery.trim();
+    if (!q) return;
+
+    const maxItems = Math.max(5, this.settings.maxHistoryItems || 20);
+    const deduped = this.settings.searchHistory.filter((item) => item !== q);
+    const next = [q, ...deduped].slice(0, maxItems);
+
+    if (
+      next.length === this.settings.searchHistory.length &&
+      next[0] === this.settings.searchHistory[0]
+    ) {
+      return;
+    }
+
+    this.settings.searchHistory = next;
+    await this.saveData(this.settings);
+  }
+
+  async removeSearchHistoryItem(query: string): Promise<void> {
+    this.settings.searchHistory = this.settings.searchHistory.filter((item) => item !== query);
+    await this.saveData(this.settings);
+  }
+
+  async clearSearchHistory(): Promise<void> {
+    this.settings.searchHistory = [];
+    await this.saveData(this.settings);
+  }
+
+  /**
+   * 打开独立宽屏「全局搜索」标签页：
+   * - 若外部携带了非空查询词（如点击 #tag、文件夹搜索、选中词搜索），自动记录搜索历史
+   * - 若当前激活页本身是全局搜索页：直接聚焦输入框（并更新查询词）
+   * - 若当前激活页是空标签页：直接在当前空标签页展开，不留多余空页
+   * - 若工作区已有打开的全局搜索页：激活复用；否则新开标签页打开搜索工作区
+   */
+  async openGlobalSearchPage(initialQuery = ""): Promise<void> {
+    const trimmed = initialQuery.trim();
+    if (trimmed) {
+      void this.recordSearchHistory(trimmed);
+    }
+
+    const activeLeaf = this.app.workspace.getMostRecentLeaf();
+
+    if (activeLeaf?.view instanceof GlobalSearchView) {
+      if (trimmed) {
+        activeLeaf.view.setQuery(trimmed, true);
+      } else {
+        activeLeaf.view.focusSearchInput(true);
+      }
+      return;
+    }
+
+    const existing = this.app.workspace.getLeavesOfType(GLOBAL_SEARCH_VIEW_TYPE)[0];
+    if (existing && activeLeaf?.view.getViewType() !== "empty") {
+      this.app.workspace.revealLeaf(existing);
+      if (existing.view instanceof GlobalSearchView) {
+        if (trimmed) {
+          existing.view.setQuery(trimmed, true);
+        } else {
+          existing.view.focusSearchInput(true);
+        }
+      }
+      return;
+    }
+
+    const targetLeaf =
+      activeLeaf && activeLeaf.view.getViewType() === "empty"
+        ? activeLeaf
+        : this.app.workspace.getLeaf("tab");
+
+    await targetLeaf.setViewState({
+      type: GLOBAL_SEARCH_VIEW_TYPE,
+      active: true,
+      state: { query: trimmed },
+    });
+    this.app.workspace.revealLeaf(targetLeaf);
+
+    if (targetLeaf.view instanceof GlobalSearchView) {
+      if (trimmed) {
+        targetLeaf.view.setQuery(trimmed, true);
+      } else {
+        targetLeaf.view.focusSearchInput(true);
+      }
+    }
+  }
+
+  /**
+   * 打开极简顶部锚定「快速切换」弹窗
+   */
   openQuickSwitcher(initialQuery = ""): void {
-    new PowerSearchModal(this.app, this, this.searchIndex, "switcher", initialQuery).open();
+    new QuickSwitcherModal(this.app, this, this.searchIndex, initialQuery).open();
   }
 
   async rebuildIndexWithNotice(): Promise<void> {
@@ -136,11 +352,11 @@ export default class PowerSearchPlugin extends Plugin {
 
   private registerCommands(): void {
     this.addCommand({
-      id: "open-global-search-modal",
-      name: "打开居中全局搜索弹窗",
+      id: "open-global-search-page",
+      name: "打开独立全局搜索页面",
       callback: () => {
         const selected = this.getActiveSelection();
-        this.openGlobalSearch(selected);
+        void this.openGlobalSearchPage(selected);
       },
     });
 
@@ -161,11 +377,10 @@ export default class PowerSearchPlugin extends Plugin {
     });
   }
 
-  private getActiveSelection(): string {
+  getActiveSelection(): string {
     const editor = this.app.workspace.activeEditor?.editor;
     if (!editor) return "";
     const selection = editor.getSelection()?.trim() ?? "";
-    // 仅自动带入较短的单行选中词，避免把整段文章塞进搜索框
     if (!selection || selection.includes("\n") || selection.length > 60) {
       return "";
     }

@@ -1,23 +1,39 @@
 import type { App, CachedMetadata, TAbstractFile, TFile } from "obsidian";
-import { findContentSnippet, matchSingleToken, mergeRanges, prepareText } from "./pinyinMatcher";
+import {
+  findContentSnippets,
+  matchSingleToken,
+  mergeRanges,
+  prepareText,
+  TokenMatchResult,
+} from "./pinyinMatcher";
 import { parseSearchQuery } from "./queryParser";
 import {
+  ContentSnippetMatch,
   FacetCatalog,
   FilterChip,
   IndexedDocument,
   MatchRange,
   SearchMatchDetail,
   SearchMode,
+  SearchSortMode,
 } from "./types";
+
+export interface FrecencyEntry {
+  count: number;
+  lastOpened: number;
+}
 
 export interface SearchOptions {
   mode: SearchMode;
   enablePinyin?: boolean;
   includeContent?: boolean;
   limit?: number;
+  sortMode?: SearchSortMode;
+  frecencyMap?: Record<string, FrecencyEntry>;
 }
 
 const FRONTMATTER_REGEX = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
+const NATURAL_COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 /**
  * 扁平化 Frontmatter 属性值（兼容字符串、数字、布尔、数组、日期等）
@@ -40,13 +56,124 @@ function extractFolder(path: string): string {
 }
 
 /**
+ * 统计关键词在正文中的出现次数（上限 50 次，兼顾精度与毫秒级性能）
+ */
+function countOccurrences(haystackLower: string, needleLower: string, cap = 50): number {
+  if (!needleLower || !haystackLower) return 0;
+  let count = 0;
+  let pos = 0;
+  const step = needleLower.length;
+  while (count < cap) {
+    const idx = haystackLower.indexOf(needleLower, pos);
+    if (idx === -1) break;
+    count++;
+    pos = idx + step;
+  }
+  return count;
+}
+
+/**
+ * 严格分档的文件名打分：
+ * 精确 > 前缀 > 连续子串 > 拼音 > 离散子序列（子序列刻意压低，避免越级反超 H1 标题或高频正文）
+ */
+function scoreBasenameHit(hit: TokenMatchResult): number {
+  switch (hit.matchType) {
+    case "exact":
+      return 420;
+    case "prefix":
+      return 350 + Math.max(0, hit.score - 105);
+    case "substring":
+      return 285 + Math.max(0, hit.score - 78);
+    case "pinyin":
+      return 215 + Math.max(0, hit.score - 68);
+    case "subsequence":
+      return 55 + Math.max(0, hit.score - 28);
+  }
+}
+
+function scoreHeadingHit(hit: TokenMatchResult, level: number): number {
+  const levelMul = level <= 1 ? 1.12 : level === 2 ? 1.04 : level === 3 ? 0.96 : 0.9;
+  if (hit.matchType === "subsequence") {
+    return 42 * levelMul;
+  }
+  if (hit.matchType === "pinyin") {
+    return (125 + Math.max(0, hit.score - 68) * 0.5) * levelMul;
+  }
+  return (165 + Math.max(0, hit.score - 78) * 0.6) * levelMul;
+}
+
+function scoreFolderHit(hit: TokenMatchResult, mode: SearchMode): number {
+  if (mode === "global") {
+    // 全局搜索下大幅降低目录路径权重，避免搜大目录名时把无关笔记顶到前面
+    if (hit.matchType === "subsequence") return 20;
+    if (hit.matchType === "pinyin") return 38 + Math.max(0, hit.score - 68) * 0.25;
+    return 48 + Math.max(0, hit.score - 78) * 0.35;
+  }
+  // 快速切换中目录路径作为多词联合定位辅助（如 "obs ssyh"）
+  if (hit.matchType === "subsequence") return 35;
+  if (hit.matchType === "pinyin") return 95 + Math.max(0, hit.score - 68) * 0.4;
+  return 115 + Math.max(0, hit.score - 78) * 0.5;
+}
+
+/**
+ * 轻量 BM25 正文打分：结合词频对数饱和与文档长度归一化
+ */
+function scoreContentBM25(
+  contentLower: string,
+  termLower: string,
+  avgDocLen: number
+): number {
+  const tf = countOccurrences(contentLower, termLower, 50);
+  if (tf <= 0) return 0;
+
+  const k1 = 1.4;
+  const b = 0.55;
+  const docLen = Math.max(120, contentLower.length);
+  const norm = 1 - b + b * (docLen / Math.max(300, avgDocLen));
+  const bm25 = (tf * (k1 + 1)) / (tf + k1 * norm);
+  return 80 + bm25 * 48;
+}
+
+/**
+ * 文件类型（后缀）温和加权：
+ * 让知识笔记主体（.md / .canvas / .base）在同名条件下自然优先于图片/压缩包等附件，
+ * 且在用户显式筛选 ext:png 时因结果同类而不产生干扰。
+ */
+function getExtensionBonus(ext: string): number {
+  switch (ext) {
+    case "md":
+      return 18;
+    case "canvas":
+    case "base":
+      return 10;
+    case "pdf":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function computeFrecencyBonus(
+  entry: FrecencyEntry | undefined,
+  now: number,
+  maxBonus: number
+): number {
+  if (!entry || entry.count <= 0) return 0;
+  const ageDays = Math.max(0, (now - entry.lastOpened) / (1000 * 60 * 60 * 24));
+  const timeDecay = 1 / (1 + ageDays / 14);
+  return Math.min(maxBonus, Math.log2(entry.count + 1) * (maxBonus * 0.28) * timeDecay);
+}
+
+/**
  * 统一检索引擎内核：
- * - 单一数据源同时服务：弹窗式全局搜索、快速切换（Quick Switcher）、编辑器 [[ 双链模糊补全
- * - 支持增量同步 Vault 变更、Frontmatter 属性、标签、标题、别名与正文全文
+ * - 单一数据源同时服务：独立全局搜索页、极简快速切换弹窗、编辑器 [[ 双链模糊补全
+ * - 支持分层相关性 + 轻量 BM25 正文打分 + 多词同行邻近奖励 + 入链权重 + 近期访问 Frecency + 多维度显式排序
  */
 export class UnifiedSearchIndex {
   private app: App;
   private docs = new Map<string, IndexedDocument>();
+  private backlinkCounts = new Map<string, number>();
+  private avgDocLen = 1200;
   private isIndexing = false;
   private ready = false;
   private maxContentLength: number;
@@ -65,12 +192,13 @@ export class UnifiedSearchIndex {
   }
 
   /**
-   * 首次全量构建索引（支持 Markdown 正文缓存与非 Markdown 附件元数据索引）
+   * 首次全量构建索引（支持 Markdown 正文缓存、入链计数与非 Markdown 附件元数据索引）
    */
   async buildFullIndex(): Promise<void> {
     if (this.isIndexing) return;
     this.isIndexing = true;
     try {
+      this.recomputeBacklinkCounts();
       const files = this.app.vault.getFiles();
       const nextMap = new Map<string, IndexedDocument>();
 
@@ -85,6 +213,7 @@ export class UnifiedSearchIndex {
       }
 
       this.docs = nextMap;
+      this.recomputeAvgDocLen();
       this.ready = true;
     } finally {
       this.isIndexing = false;
@@ -92,12 +221,15 @@ export class UnifiedSearchIndex {
   }
 
   async updateFile(file: TFile): Promise<void> {
+    this.recomputeBacklinkCounts();
     const doc = await this.indexSingleFile(file);
     this.docs.set(doc.path, doc);
+    this.recomputeAvgDocLen();
   }
 
   removeFile(path: string): void {
     this.docs.delete(path);
+    this.recomputeAvgDocLen();
   }
 
   async renameFile(file: TAbstractFile, oldPath: string): Promise<void> {
@@ -109,6 +241,47 @@ export class UnifiedSearchIndex {
 
   getDocument(path: string): IndexedDocument | undefined {
     return this.docs.get(path);
+  }
+
+  /**
+   * 从 Obsidian 原生 metadataCache.resolvedLinks 汇总每篇笔记的被引用次数（入链数）
+   */
+  refreshBacklinkCounts(): void {
+    this.recomputeBacklinkCounts();
+    for (const doc of this.docs.values()) {
+      doc.backlinkCount = this.backlinkCounts.get(doc.path) ?? 0;
+    }
+  }
+
+  private recomputeBacklinkCounts(): void {
+    const counts = new Map<string, number>();
+    const resolvedLinks = (
+      this.app.metadataCache as unknown as {
+        resolvedLinks?: Record<string, Record<string, number>>;
+      }
+    )?.resolvedLinks;
+
+    if (resolvedLinks) {
+      for (const targets of Object.values(resolvedLinks)) {
+        if (!targets) continue;
+        for (const targetPath of Object.keys(targets)) {
+          counts.set(targetPath, (counts.get(targetPath) ?? 0) + 1);
+        }
+      }
+    }
+    this.backlinkCounts = counts;
+  }
+
+  private recomputeAvgDocLen(): void {
+    let totalLen = 0;
+    let mdCount = 0;
+    for (const doc of this.docs.values()) {
+      if (doc.extension === "md" && doc.content.length > 0) {
+        totalLen += doc.content.length;
+        mdCount++;
+      }
+    }
+    this.avgDocLen = mdCount > 0 ? Math.max(300, Math.round(totalLen / mdCount)) : 1200;
   }
 
   private async indexSingleFile(file: TFile): Promise<IndexedDocument> {
@@ -150,18 +323,35 @@ export class UnifiedSearchIndex {
       }
     }
 
-    // 2. 提取标题
-    const headings = (cache?.headings ?? []).map((h) => h.heading).filter(Boolean);
+    // 2. 提取带层级的标题（H1~H6）
+    const headingEntries = (cache?.headings ?? [])
+      .filter((h) => Boolean(h.heading))
+      .map((h) => ({
+        text: h.heading,
+        level: h.level ?? 2,
+        prepared: prepareText(h.heading),
+      }));
+    const headings = headingEntries.map((h) => h.text);
 
     // 3. 读取 Markdown 正文（跳过超长二进制或非文本附件）
     let content = "";
+    let contentLineOffset = 0;
     if (file.extension.toLowerCase() === "md") {
       try {
         const raw = await this.app.vault.cachedRead(file);
-        const body = raw.replace(FRONTMATTER_REGEX, "");
+        const fmMatch = FRONTMATTER_REGEX.exec(raw);
+        let body = raw;
+        if (fmMatch) {
+          const fmPrefix = fmMatch[0];
+          for (let i = 0; i < fmPrefix.length; i++) {
+            if (fmPrefix[i] === "\n") contentLineOffset++;
+          }
+          body = raw.slice(fmPrefix.length);
+        }
         content = body.length > this.maxContentLength ? body.slice(0, this.maxContentLength) : body;
       } catch {
         content = "";
+        contentLineOffset = 0;
       }
     }
 
@@ -174,18 +364,21 @@ export class UnifiedSearchIndex {
       aliases,
       tags: Array.from(tagSet),
       headings,
+      headingEntries,
+      backlinkCount: this.backlinkCounts.get(file.path) ?? 0,
       properties,
       content,
       contentLower: content.toLowerCase(),
+      contentLineOffset,
       preparedBasename: prepareText(file.basename),
       preparedFolder: prepareText(folder),
       preparedAliases: aliases.map((a) => prepareText(a)),
-      preparedHeadings: headings.map((h) => prepareText(h)),
+      preparedHeadings: headingEntries.map((h) => h.prepared),
     };
   }
 
   /**
-   * 评估结构化筛选芯片（path / file / tag / content / [property:value]）是否满足条件
+   * 评估结构化筛选芯片（path / file / tag / content / [property:value] / ext）是否满足条件
    */
   private matchesChip(doc: IndexedDocument, chip: FilterChip, enablePinyin: boolean): boolean {
     const valLower = chip.value.toLowerCase();
@@ -204,7 +397,10 @@ export class UnifiedSearchIndex {
       }
       case "tag": {
         matched = doc.tags.some(
-          (t) => t.toLowerCase() === valLower || t.toLowerCase().startsWith(`${valLower}/`) || t.toLowerCase().includes(valLower)
+          (t) =>
+            t.toLowerCase() === valLower ||
+            t.toLowerCase().startsWith(`${valLower}/`) ||
+            t.toLowerCase().includes(valLower)
         );
         break;
       }
@@ -212,12 +408,19 @@ export class UnifiedSearchIndex {
         matched = doc.contentLower.includes(valLower);
         break;
       }
+      case "ext": {
+        const candidates = valLower
+          .split(",")
+          .map((s) => s.replace(/^\.+/, "").trim())
+          .filter(Boolean);
+        matched = candidates.includes(doc.extension);
+        break;
+      }
       case "property": {
         const targetKeyLower = (chip.key ?? "").toLowerCase();
         for (const [k, vals] of Object.entries(doc.properties)) {
           if (k.toLowerCase() === targetKeyLower) {
             if (!valLower) {
-              // 仅检查属性存在，如 [status]
               matched = vals.length > 0;
             } else {
               matched = vals.some((v) => v.toLowerCase().includes(valLower));
@@ -233,36 +436,50 @@ export class UnifiedSearchIndex {
   }
 
   /**
-   * 统一检索入口：同时支撑弹窗全局搜索、快速切换与 [[ 补全
+   * 统一检索入口：同时支撑独立全局搜索页、极简快速切换与 [[ 双链补全
    */
   search(rawQuery: string, options: SearchOptions): SearchMatchDetail[] {
     const enablePinyin = options.enablePinyin ?? true;
     const includeContent = options.includeContent ?? options.mode === "global";
     const limit = options.limit ?? 60;
+    const sortMode: SearchSortMode = options.sortMode ?? "relevance";
+    const frecencyMap = options.frecencyMap;
+    const now = Date.now();
 
     const parsed = parseSearchQuery(rawQuery);
     const hasCriteria =
       parsed.terms.length > 0 || parsed.excludedTerms.length > 0 || parsed.chips.length > 0;
 
-    // 空输入时返回最近修改的笔记（快速切换友好）
+    // 空输入时：快速切换优先按 Frecency（近期常开）+ 最近修改排序
     if (!hasCriteria) {
       return Array.from(this.docs.values())
-        .sort((a, b) => b.mtime - a.mtime)
-        .slice(0, limit)
-        .map((doc) => ({
-          doc,
-          score: doc.mtime / 1e12,
-          matchedFields: new Set(),
-          basenameRanges: [],
-          folderRanges: [],
-        }));
+        .map((doc) => {
+          const frecency = computeFrecencyBonus(frecencyMap?.[doc.path], now, 80);
+          const ageDays = Math.max(0, (now - doc.mtime) / (1000 * 60 * 60 * 24));
+          const recency = Math.max(0, 20 - Math.log2(ageDays + 1) * 2.5);
+          return {
+            doc,
+            score: frecency + recency + getExtensionBonus(doc.extension) * 0.5,
+            matchedFields: new Set<SearchMatchDetail["matchedFields"] extends Set<infer T> ? T : never>(),
+            basenameRanges: [],
+            folderRanges: [],
+            snippets: [],
+            totalContentMatches: 0,
+          };
+        })
+        .sort(
+          (a, b) =>
+            b.score - a.score ||
+            b.doc.mtime - a.doc.mtime ||
+            NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename)
+        )
+        .slice(0, limit);
     }
 
-    const now = Date.now();
     const results: SearchMatchDetail[] = [];
 
     for (const doc of this.docs.values()) {
-      // 1. 先过结构化筛选芯片（全部 AND）
+      // 1. 先过结构化筛选芯片（必须全部满足）
       let passedChips = true;
       for (const chip of parsed.chips) {
         if (!this.matchesChip(doc, chip, enablePinyin)) {
@@ -287,7 +504,7 @@ export class UnifiedSearchIndex {
       }
       if (excluded) continue;
 
-      // 3. 多词空格乱序匹配：每个正向词必须在文件名/别名/路径/标题/标签/正文至少命中一处
+      // 3. 多词空格乱序分层打分
       let totalScore = 0;
       const matchedFields: SearchMatchDetail["matchedFields"] = new Set();
       const basenameRanges: MatchRange[] = [];
@@ -296,7 +513,6 @@ export class UnifiedSearchIndex {
       let matchedHeading: SearchMatchDetail["matchedHeading"];
       const contentMatchedTerms: string[] = [];
 
-      // 来自 content: 芯片的词也纳入摘要提取
       for (const chip of parsed.chips) {
         if (!chip.negated && chip.kind === "content") {
           contentMatchedTerms.push(chip.value);
@@ -312,21 +528,22 @@ export class UnifiedSearchIndex {
 
       for (const term of parsed.terms) {
         let bestTermScore = 0;
+        const termLower = term.toLowerCase();
 
-        // 3.1 文件名（最高权重）
+        // 3.1 文件名（严格分档）
         const nameHit = matchSingleToken(doc.preparedBasename, term, enablePinyin);
         if (nameHit) {
-          const weighted = nameHit.score * (options.mode === "switcher" ? 3.2 : 2.6);
+          const weighted = scoreBasenameHit(nameHit);
           if (weighted > bestTermScore) bestTermScore = weighted;
           basenameRanges.push(...nameHit.ranges);
           matchedFields.add("basename");
         }
 
-        // 3.2 别名 aliases（次高权重）
+        // 3.2 别名 aliases（文件名权重 0.9x）
         for (const aliasPrepared of doc.preparedAliases) {
           const aliasHit = matchSingleToken(aliasPrepared, term, enablePinyin);
           if (aliasHit) {
-            const weighted = aliasHit.score * (options.mode === "switcher" ? 2.8 : 2.2);
+            const weighted = scoreBasenameHit(aliasHit) * 0.9;
             if (weighted > bestTermScore) bestTermScore = weighted;
             if (!matchedAlias) {
               matchedAlias = { text: aliasPrepared.text, ranges: aliasHit.ranges };
@@ -336,45 +553,63 @@ export class UnifiedSearchIndex {
           }
         }
 
-        // 3.3 目录路径（支持多词乱序：如 "项目 笔记" 同时命中路径和文件名）
+        // 3.3 目录路径（全局模式大幅降权，避免目录名泛滥）
         if (doc.folder) {
           const folderHit = matchSingleToken(doc.preparedFolder, term, enablePinyin);
           if (folderHit) {
-            const weighted = folderHit.score * 1.4;
+            const weighted = scoreFolderHit(folderHit, options.mode);
             if (weighted > bestTermScore) bestTermScore = weighted;
             folderRanges.push(...folderHit.ranges);
             matchedFields.add("folder");
           }
         }
 
-        // 3.4 标题 Headings
-        for (const headingPrepared of doc.preparedHeadings) {
-          const hHit = matchSingleToken(headingPrepared, term, enablePinyin);
-          if (hHit) {
-            const weighted = hHit.score * 1.6;
-            if (weighted > bestTermScore) bestTermScore = weighted;
-            if (!matchedHeading) {
-              matchedHeading = { text: headingPrepared.text, ranges: hHit.ranges };
+        // 3.4 全局模式专属字段：H1~H6 标题、标签、BM25 正文
+        if (options.mode === "global") {
+          let bestHeadingScore = 0;
+          let bestHeadingMatch: { text: string; ranges: MatchRange[] } | undefined;
+          for (const hEntry of doc.headingEntries) {
+            const hHit = matchSingleToken(hEntry.prepared, term, enablePinyin);
+            if (hHit) {
+              const weighted = scoreHeadingHit(hHit, hEntry.level);
+              if (weighted > bestHeadingScore) {
+                bestHeadingScore = weighted;
+                bestHeadingMatch = { text: hEntry.text, ranges: hHit.ranges };
+              }
+            }
+          }
+          if (bestHeadingScore > 0) {
+            if (bestHeadingScore > bestTermScore) bestTermScore = bestHeadingScore;
+            if (!matchedHeading && bestHeadingMatch) {
+              matchedHeading = bestHeadingMatch;
             }
             matchedFields.add("heading");
-            break;
           }
-        }
 
-        // 3.5 标签匹配
-        const termLower = term.toLowerCase();
-        if (doc.tags.some((t) => t.toLowerCase().includes(termLower))) {
-          const weighted = 125;
-          if (weighted > bestTermScore) bestTermScore = weighted;
-          matchedFields.add("tag");
-        }
+          // 标签匹配（精确 > 前缀嵌套 > 子串）
+          let bestTagScore = 0;
+          for (const tag of doc.tags) {
+            const tl = tag.toLowerCase();
+            if (tl === termLower) {
+              bestTagScore = Math.max(bestTagScore, 140);
+            } else if (tl.startsWith(`${termLower}/`)) {
+              bestTagScore = Math.max(bestTagScore, 118);
+            } else if (tl.includes(termLower)) {
+              bestTagScore = Math.max(bestTagScore, 95);
+            }
+          }
+          if (bestTagScore > 0) {
+            if (bestTagScore > bestTermScore) bestTermScore = bestTagScore;
+            matchedFields.add("tag");
+          }
 
-        // 3.6 正文全文匹配
-        if (includeContent && doc.contentLower.includes(termLower)) {
-          const weighted = 90;
-          if (weighted > bestTermScore) bestTermScore = weighted;
-          contentMatchedTerms.push(term);
-          matchedFields.add("content");
+          // 正文全文轻量 BM25 打分（词频饱和 + 文档长度归一化）
+          if (includeContent && doc.contentLower.includes(termLower)) {
+            const contentScore = scoreContentBM25(doc.contentLower, termLower, this.avgDocLen);
+            if (contentScore > bestTermScore) bestTermScore = contentScore;
+            contentMatchedTerms.push(term);
+            matchedFields.add("content");
+          }
         }
 
         if (bestTermScore <= 0) {
@@ -386,25 +621,55 @@ export class UnifiedSearchIndex {
 
       if (!allTermsMatched) continue;
 
-      // 4. 仅筛选芯片无关键词时给基础分，并加入轻微的最近修改加权
-      const ageDays = Math.max(0, (now - doc.mtime) / (1000 * 60 * 60 * 24));
-      const recencyBonus = Math.max(0, 14 - Math.log2(ageDays + 1) * 2.5);
-      const mdBonus = doc.extension === "md" ? 6 : 0;
-      const finalScore = totalScore + recencyBonus + mdBonus;
+      // 4. 提取正文多处命中上下文片段 + 计算多词同行邻近奖励
+      let snippets: ContentSnippetMatch[] = [];
+      let totalContentMatches = 0;
+      let proximityBonus = 0;
 
-      // 5. 提取正文命中摘要
-      let snippet: string | undefined;
-      let snippetRanges: MatchRange[] | undefined;
-      let matchedLine: number | undefined;
       if (contentMatchedTerms.length > 0 && doc.content) {
-        const snippetInfo = findContentSnippet(doc.content, doc.contentLower, contentMatchedTerms);
-        if (snippetInfo) {
-          snippet = snippetInfo.snippet;
-          snippetRanges = snippetInfo.ranges;
-          matchedLine = snippetInfo.line;
+        const extracted = findContentSnippets(
+          doc.content,
+          contentMatchedTerms,
+          doc.contentLineOffset,
+          25
+        );
+        snippets = extracted.snippets;
+        totalContentMatches = extracted.totalMatches;
+
+        // 多词同行邻近奖励：多个不同搜索词出现在同一行时显著加分
+        const uniqueContentTerms = Array.from(
+          new Set(contentMatchedTerms.map((t) => t.toLowerCase()))
+        );
+        if (uniqueContentTerms.length >= 2) {
+          const hasCoOccurrence = snippets.some((snip) => {
+            const lower = snip.snippet.toLowerCase();
+            let hitsOnLine = 0;
+            for (const q of uniqueContentTerms) {
+              if (lower.includes(q)) hitsOnLine++;
+            }
+            return hitsOnLine >= 2;
+          });
+          if (hasCoOccurrence) {
+            proximityBonus = 35;
+          }
         }
       }
 
+      // 5. 综合结构加权：文件类型 + 双链入链热度 + 近期修改 + Frecency 访问热度
+      const ageDays = Math.max(0, (now - doc.mtime) / (1000 * 60 * 60 * 24));
+      const recencyBonus = Math.max(0, 12 - Math.log2(ageDays + 1) * 2);
+      const extBonus = getExtensionBonus(doc.extension);
+      const backlinkBonus = Math.min(28, Math.log2(doc.backlinkCount + 1) * 7);
+      const frecencyBonus = computeFrecencyBonus(
+        frecencyMap?.[doc.path],
+        now,
+        options.mode === "switcher" ? 80 : 18
+      );
+
+      const finalScore =
+        totalScore + proximityBonus + extBonus + backlinkBonus + recencyBonus + frecencyBonus;
+
+      const firstSnippet = snippets[0];
       results.push({
         doc,
         score: finalScore,
@@ -413,39 +678,88 @@ export class UnifiedSearchIndex {
         folderRanges: mergeRanges(folderRanges),
         matchedAlias,
         matchedHeading,
-        snippet,
-        snippetRanges,
-        matchedLine,
+        snippet: firstSnippet?.snippet,
+        snippetRanges: firstSnippet?.ranges,
+        matchedLine: firstSnippet?.line,
+        snippets,
+        totalContentMatches,
       });
     }
 
-    results.sort((a, b) => b.score - a.score || b.doc.mtime - a.doc.mtime);
+    // 6. 按所选排序维度排序（结合中文自然编号序兜底）
+    results.sort((a, b) => {
+      switch (sortMode) {
+        case "mtime-desc":
+          return (
+            b.doc.mtime - a.doc.mtime ||
+            NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename)
+          );
+        case "mtime-asc":
+          return (
+            a.doc.mtime - b.doc.mtime ||
+            NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename)
+          );
+        case "name-asc":
+          return NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename);
+        case "name-desc":
+          return NATURAL_COLLATOR.compare(b.doc.basename, a.doc.basename);
+        case "matches-desc":
+          return (
+            b.totalContentMatches - a.totalContentMatches ||
+            b.score - a.score ||
+            NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename)
+          );
+        case "relevance":
+        default: {
+          // 当查询不含自由关键词（纯筛选模式如 tag:#底盘）时，相关性同档优先按最近修改 + 自然序
+          if (parsed.terms.length === 0) {
+            return (
+              b.doc.mtime - a.doc.mtime ||
+              NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename)
+            );
+          }
+          const scoreDiff = b.score - a.score;
+          if (Math.abs(scoreDiff) > 0.001) return scoreDiff;
+          return (
+            b.doc.mtime - a.doc.mtime ||
+            NATURAL_COLLATOR.compare(a.doc.basename, b.doc.basename)
+          );
+        }
+      }
+    });
+
     return results.slice(0, limit);
   }
 
   /**
    * 专为 [[ 双链补全提供的轻量查询（复用同一套拼音+多词乱序+别名/路径打分）
    */
-  searchForWikiLink(query: string, enablePinyin = true, limit = 30): SearchMatchDetail[] {
+  searchForWikiLink(
+    query: string,
+    enablePinyin = true,
+    limit = 30,
+    frecencyMap?: Record<string, FrecencyEntry>
+  ): SearchMatchDetail[] {
     return this.search(query, {
       mode: "switcher",
       enablePinyin,
       includeContent: false,
       limit,
+      frecencyMap,
     });
   }
 
   /**
-   * 汇总全库目录、标签与 Frontmatter 属性元数据，供可视化筛选栏做点选菜单
+   * 汇总全库目录、标签、Frontmatter 属性与文件类型（后缀），供可视化筛选栏点选
    */
   getFacetCatalog(): FacetCatalog {
     const folderSet = new Set<string>();
     const tagCounts = new Map<string, number>();
     const propMap = new Map<string, { count: number; values: Set<string> }>();
+    const extCounts = new Map<string, number>();
 
     for (const doc of this.docs.values()) {
       if (doc.folder) {
-        // 同时收集每一级祖先目录，方便筛选大目录
         const parts = doc.folder.split("/");
         let acc = "";
         for (const p of parts) {
@@ -468,20 +782,27 @@ export class UnifiedSearchIndex {
         }
         propMap.set(key, entry);
       }
+
+      if (doc.extension) {
+        extCounts.set(doc.extension, (extCounts.get(doc.extension) ?? 0) + 1);
+      }
     }
 
-    const folders = Array.from(folderSet).sort((a, b) => a.localeCompare(b));
+    const folders = Array.from(folderSet).sort((a, b) => NATURAL_COLLATOR.compare(a, b));
     const tags = Array.from(tagCounts.entries())
       .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+      .sort((a, b) => b.count - a.count || NATURAL_COLLATOR.compare(a.tag, b.tag));
     const properties = Array.from(propMap.entries())
       .map(([key, info]) => ({
         key,
         count: info.count,
-        values: Array.from(info.values).sort((a, b) => a.localeCompare(b)),
+        values: Array.from(info.values).sort((a, b) => NATURAL_COLLATOR.compare(a, b)),
       }))
-      .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+      .sort((a, b) => b.count - a.count || NATURAL_COLLATOR.compare(a.key, b.key));
+    const extensions = Array.from(extCounts.entries())
+      .map(([ext, count]) => ({ ext, count }))
+      .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext));
 
-    return { folders, tags, properties };
+    return { folders, tags, properties, extensions };
   }
 }

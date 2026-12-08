@@ -78,7 +78,9 @@ export function parseSearchQuery(rawQuery: string): ParsedQuery {
 
         if (inside.length > 0) {
           const colonIdx = inside.indexOf(":");
-          const key = (colonIdx === -1 ? inside : inside.slice(0, colonIdx)).trim();
+          const key = stripWrappingQuotes(
+            colonIdx === -1 ? inside : inside.slice(0, colonIdx)
+          );
           const val = colonIdx === -1 ? "" : stripWrappingQuotes(inside.slice(colonIdx + 1));
 
           if (key) {
@@ -132,13 +134,15 @@ export function parseSearchQuery(rawQuery: string): ParsedQuery {
 
     if (!body) continue;
 
-    // 3. 操作符语法：path: / file: / tag: / content:
-    const opMatch = /^(path|file|tag|content):(.*)$/i.exec(body);
+    // 3. 操作符语法：path: / file: / tag: / content: / ext:
+    const opMatch = /^(path|file|tag|content|ext):(.*)$/i.exec(body);
     if (opMatch) {
       const kind = opMatch[1].toLowerCase() as Exclude<FilterKind, "property">;
       let value = stripWrappingQuotes(opMatch[2]);
       if (kind === "tag") {
         value = value.replace(/^#+/, "");
+      } else if (kind === "ext") {
+        value = value.replace(/^\.+/, "").toLowerCase();
       }
       if (value) {
         chips.push({
@@ -207,6 +211,11 @@ export function formatFilterToken(input: {
   if (input.kind === "tag") {
     const cleanTag = val.replace(/^#+/, "");
     return `${prefix}tag:#${cleanTag}`;
+  }
+
+  if (input.kind === "ext") {
+    const cleanExt = val.replace(/^\.+/, "").toLowerCase();
+    return `${prefix}ext:${cleanExt}`;
   }
 
   return `${prefix}${input.kind}:${quoteIfNeeded(val)}`;
