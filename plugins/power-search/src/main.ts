@@ -32,6 +32,9 @@ export default class PowerSearchPlugin extends Plugin {
       (query) => {
         void this.openGlobalSearchPage(query);
       },
+      () => {
+        this.openQuickSwitcher();
+      },
       () => this.getActiveSelection()
     );
 
@@ -56,19 +59,19 @@ export default class PowerSearchPlugin extends Plugin {
       });
     }
 
-    // 立即尝试接管原生搜索，并在布局就绪后再次同步确保覆盖异步加载的核心插件
-    this.nativeOverride.sync(this.settings.overrideNativeSearch);
+    // 立即尝试接管原生搜索与原生快速切换，并在布局就绪后再次同步确保覆盖异步加载的核心插件
+    this.syncNativeOverrides();
 
     this.app.workspace.onLayoutReady(() => {
       void this.searchIndex.buildFullIndex();
-      this.nativeOverride.sync(this.settings.overrideNativeSearch);
+      this.syncNativeOverrides();
       this.newTabBtnManager.refreshAll();
     });
 
-    // 监听新标签页打开 / 切换，动态注入类原生搜索按钮并维持原生搜索接管
+    // 监听新标签页打开 / 切换，动态注入类原生搜索按钮并维持原生接管
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
-        this.nativeOverride.sync(this.settings.overrideNativeSearch);
+        this.syncNativeOverrides();
         this.newTabBtnManager.refreshAll();
       })
     );
@@ -170,8 +173,15 @@ export default class PowerSearchPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
-    this.nativeOverride?.sync(this.settings.overrideNativeSearch);
+    this.syncNativeOverrides();
     this.newTabBtnManager?.refreshAll();
+  }
+
+  private syncNativeOverrides(): void {
+    this.nativeOverride?.sync({
+      search: this.settings.overrideNativeSearch,
+      switcher: this.settings.overrideNativeSwitcher,
+    });
   }
 
   async saveSettingsQuiet(): Promise<void> {

@@ -6,6 +6,8 @@ import type PowerSearchPlugin from "./main";
 export interface PowerSearchSettings {
   /** 开启插件时彻底接管 Obsidian 原生全局搜索（含点击 #tag、右键搜索、原生 Ctrl+Shift+F 与 Ribbon 搜索按钮） */
   overrideNativeSearch: boolean;
+  /** 开启插件时彻底接管 Obsidian 原生快速切换（含原生 Ctrl+O、左侧栏快速切换图标与命令面板入口） */
+  overrideNativeSwitcher: boolean;
   /** 快速切换默认打开方式（默认与原生一致：当前标签页跳转） */
   switcherOpenMode: OpenTargetMode;
   /** 全局搜索页面默认打开方式（默认与原生一致：当前标签页跳转，Ctrl+点击/Ctrl+Enter 新标签页） */
@@ -36,6 +38,7 @@ export interface PowerSearchSettings {
 
 export const DEFAULT_SETTINGS: PowerSearchSettings = {
   overrideNativeSearch: true,
+  overrideNativeSwitcher: true,
   switcherOpenMode: "current",
   globalSearchOpenMode: "current",
   globalSearchSortMode: "relevance",
@@ -67,7 +70,7 @@ export class PowerSearchSettingTab extends PluginSettingTab {
 
     containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "开启「接管原生全局搜索」后，点击笔记内 #标签、标签面板、文件夹右键搜索与原生 Ctrl+Shift+F 都会自动进入独立宽屏搜索页。建议同时在「设置 → 快捷键」中将「打开模糊快速切换弹窗」绑定为 Ctrl+O。",
+      text: "默认已接管 Obsidian 原生全局搜索（Ctrl+Shift+F / #标签 / 文件夹右键）与原生快速切换（Ctrl+O / 左侧栏快速切换图标），卸载或关闭下方对应开关后自动无损恢复原生行为。",
     });
 
     new Setting(containerEl)
@@ -78,6 +81,18 @@ export class PowerSearchSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.overrideNativeSearch)
           .onChange(async (value) => {
             this.plugin.settings.overrideNativeSearch = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("接管 Obsidian 原生快速切换")
+      .setDesc("彻底替代原生快速切换：按 Ctrl+O、点击左侧栏快速切换图标或执行原生快速切换命令时，直接弹出支持中文拼音与多词模糊匹配的快速切换窗口。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.overrideNativeSwitcher)
+          .onChange(async (value) => {
+            this.plugin.settings.overrideNativeSwitcher = value;
             await this.plugin.saveSettings();
           })
       );

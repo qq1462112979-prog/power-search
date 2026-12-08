@@ -56,6 +56,6 @@ node scripts/deploy-to-vault.mjs "D:\Your\ObsidianVault"
 
 或在 Obsidian 中手动将以下两个目录内的 `manifest.json`、`main.js`、`styles.css` 复制到 `<你的Vault>/.obsidian/plugins/<插件名>/`，然后在「设置 → 第三方插件」中启用即可。
 
-### 推荐快捷键配置（在 Obsidian 设置 → 快捷键中绑定）
-- `Power Search & Fuzzy Links: 打开独立全局搜索页面` → `Ctrl+Shift+F`（启用「接管原生搜索」后也会自动拦截原生快捷键）
-- `Power Search & Fuzzy Links: 打开模糊快速切换弹窗` → `Ctrl+O`
+### 快捷键说明（默认自动接管原生快捷键）
+- 默认启用「接管原生全局搜索」后，原生 `Ctrl+Shift+F`、点击 `#标签` 及文件夹右键搜索均直接打开独立全局搜索页面（也可额外绑定自定义快捷键给 `Power Search & Fuzzy Links: 打开独立全局搜索页面`）；
+- 默认启用「接管原生快速切换」后，原生 `Ctrl+O` 与左侧栏快速切换按钮均直接打开模糊快速切换弹窗（也可额外绑定自定义快捷键给 `Power Search & Fuzzy Links: 打开模糊快速切换弹窗`）。

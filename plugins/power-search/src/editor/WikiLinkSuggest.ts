@@ -56,10 +56,9 @@ export class UnifiedWikiLinkSuggest extends EditorSuggest<WikiSuggestion> {
     this.plugin = plugin;
     this.index = index;
     this.setInstructions([
-      { command: "拼音 / 空格分词", purpose: "模糊检索笔记与别名" },
-      { command: "输入 #", purpose: "模糊链接到标题" },
-      { command: "输入 |", purpose: "设置显示别名" },
-      { command: "输入 ^", purpose: "切换原生块引用" },
+      { command: "#", purpose: "可以链接到标题" },
+      { command: "^", purpose: "链接文本块" },
+      { command: "|", purpose: "指定显示的文本" },
     ]);
   }
 
